@@ -3,9 +3,10 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderSelectInput } from '../../src/components/SelectInput.js';
 import { stripAnsi } from '../helpers/test-utils.js';
-import { getTerminalWidth } from '../../src/utils/renderUtils.js';
+import { measureText } from '../../src/utils/renderUtils.js';
 
 describe('SelectInput component', () => {
   describe('renderSelectInput', () => {
@@ -75,17 +76,11 @@ describe('SelectInput component', () => {
     });
 
     test('shows highlighted option with indicator when focused', () => {
-      const result = renderSelectInput({
-        options,
-        modelValue: null,
-        highlightedIndex: 1,
-        selectedIndex: -1,
-        isFocused: true,
-        highlightMarker: '▸'
-      });
-      const stripped = stripAnsi(result);
+      const props = { options, modelValue: null, highlightedIndex: 1, highlightMarker: '▸' };
+      const lines = stripAnsi(renderSelectInput({ ...props, isFocused: true })).split('\n');
 
-      expect(stripped).toContain('▸');
+      expect(lines.filter(line => line.includes('▸'))).toEqual([expect.stringContaining('▸ Option 2')]);
+      expect(renderSelectInput({ ...props, isFocused: false })).not.toContain('▸');
     });
 
     test('uses custom markers', () => {
@@ -161,37 +156,36 @@ describe('SelectInput component', () => {
     });
 
     test('applies custom colors', () => {
-      const result = renderSelectInput({
+      const lines = renderSelectInput({
         options,
         modelValue: 'opt1',
-        highlightedIndex: 0,
+        highlightedIndex: 1,
         selectedIndex: 0,
         isFocused: true,
-        focusColor: 'cyan',
-        selectedColor: 'green',
-        highlightColor: 'yellow'
-      });
-      const stripped = stripAnsi(result);
+        focusColor: 'blue',
+        selectedColor: 'red',
+        highlightColor: 'magenta'
+      }).split('\n');
 
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(stripped).toContain('Option 1');
+      const border = chalk.blue.bold('│');
+      expect(lines[0]).toBe(chalk.blue.bold('┌' + '─'.repeat(24) + '┐'));
+      expect(lines[1]).toBe(border + chalk.red.bold('● ') + chalk.red.bold('Option 1'.padEnd(22)) + border);
+      expect(lines[2]).toBe(border + chalk.magenta.bold('▸ ') + chalk.magenta.bold.inverse('Option 2'.padEnd(22)) + border);
     });
 
-    test('handles disabled state', () => {
+    test('neither highlight nor focus border when disabled', () => {
       const result = renderSelectInput({
         options,
         modelValue: null,
         highlightedIndex: 0,
-        selectedIndex: -1,
-        isFocused: false,
-        disabled: true
+        isFocused: true,
+        disabled: true,
+        color: 'red',
+        focusColor: 'blue'
       });
-      const stripped = stripAnsi(result);
 
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(stripped).toContain('Option 1');
+      expect(result).toStartWith(chalk.red('┌' + '─'.repeat(24) + '┐'));
+      expect(result).not.toContain('\x1b[7m');
     });
 
     test('shows help text when focused', () => {
@@ -416,25 +410,19 @@ describe('SelectInput component', () => {
       expect(stripped).toContain('●');
     });
 
-    test('handles disabled options rendering', () => {
-      const options = [
-        { label: 'Enabled', value: 'opt1', disabled: false },
-        { label: 'Disabled', value: 'opt2', disabled: true }
-      ];
-
+    test('disabled options are dim', () => {
       const result = renderSelectInput({
-        options,
+        options: [
+          { label: 'Enabled', value: 'opt1', disabled: false },
+          { label: 'Disabled', value: 'opt2', disabled: true }
+        ],
         modelValue: null,
         highlightedIndex: 0,
-        selectedIndex: -1,
         isFocused: false
       });
-      const stripped = stripAnsi(result);
 
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(stripped).toContain('Enabled');
-      expect(stripped).toContain('Disabled');
+      expect(result).toContain(chalk.dim('Disabled'.padEnd(22)));
+      expect(result).not.toContain(chalk.dim('Enabled'.padEnd(22)));
     });
 
     test('only one option can be selected', () => {
@@ -764,7 +752,7 @@ describe('SelectInput unicode edge cases', () => {
       width: 10,
       height: 3
     });
-    const widths = stripAnsi(result).split('\n').map(l => getTerminalWidth(l));
+    const widths = stripAnsi(result).split('\n').map(l => measureText(l));
 
     // All lines (borders + content rows) must have the same display width
     expect(new Set(widths).size).toBe(1);

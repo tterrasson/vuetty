@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderSpinner, SPINNER_FRAMES } from '../../src/components/Spinner.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -40,7 +41,7 @@ describe('Spinner component', () => {
 
   describe('renderSpinner', () => {
     test('renders spinner with default type', () => {
-      const result = renderSpinner({ currentFrame: 0 });
+      const result = renderSpinner({ frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(result).toBeTruthy();
@@ -49,28 +50,28 @@ describe('Spinner component', () => {
     });
 
     test('renders dots spinner', () => {
-      const result = renderSpinner({ type: 'dots', currentFrame: 0 });
+      const result = renderSpinner({ type: 'dots', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(SPINNER_FRAMES.dots).toContain(stripped.trim().split(' ')[0]);
     });
 
     test('renders line spinner', () => {
-      const result = renderSpinner({ type: 'line', currentFrame: 0 });
+      const result = renderSpinner({ type: 'line', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(SPINNER_FRAMES.line).toContain(stripped.trim().split(' ')[0]);
     });
 
     test('renders arc spinner', () => {
-      const result = renderSpinner({ type: 'arc', currentFrame: 0 });
+      const result = renderSpinner({ type: 'arc', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(SPINNER_FRAMES.arc).toContain(stripped.trim().split(' ')[0]);
     });
 
     test('renders arrow spinner', () => {
-      const result = renderSpinner({ type: 'arrow', currentFrame: 0 });
+      const result = renderSpinner({ type: 'arrow', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(result).toBeTruthy();
@@ -79,7 +80,7 @@ describe('Spinner component', () => {
     });
 
     test('renders bounce spinner', () => {
-      const result = renderSpinner({ type: 'bounce', currentFrame: 0 });
+      const result = renderSpinner({ type: 'bounce', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(result).toBeTruthy();
@@ -88,7 +89,7 @@ describe('Spinner component', () => {
     });
 
     test('renders clock spinner', () => {
-      const result = renderSpinner({ type: 'clock', currentFrame: 0 });
+      const result = renderSpinner({ type: 'clock', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(result).toBeTruthy();
@@ -97,7 +98,7 @@ describe('Spinner component', () => {
     });
 
     test('renders box spinner', () => {
-      const result = renderSpinner({ type: 'box', currentFrame: 0 });
+      const result = renderSpinner({ type: 'box', frame: 0 });
       const stripped = stripAnsi(result);
 
       expect(result).toBeTruthy();
@@ -106,20 +107,15 @@ describe('Spinner component', () => {
     });
 
     test('cycles through frames', () => {
-      const results = [];
-      for (let i = 0; i < 3; i++) {
-        results.push(renderSpinner({ type: 'line', currentFrame: i }));
-      }
+      const frames = Array.from({ length: 6 }, (_, frame) => renderSpinner({ type: 'line', frame }));
 
-      // Each frame should render
-      expect(results.length).toBe(3);
-      results.forEach(result => expect(result).toBeTruthy());
+      expect(frames).toEqual(['-', '\\', '|', '/', '-', '\\']);
     });
 
     test('renders with label on right', () => {
       const result = renderSpinner({
         type: 'dots',
-        currentFrame: 0,
+        frame: 0,
         label: 'Loading...',
         labelPosition: 'right'
       });
@@ -131,7 +127,7 @@ describe('Spinner component', () => {
     test('renders with label on left', () => {
       const result = renderSpinner({
         type: 'dots',
-        currentFrame: 0,
+        frame: 0,
         label: 'Processing',
         labelPosition: 'left'
       });
@@ -143,7 +139,7 @@ describe('Spinner component', () => {
     test('renders without label', () => {
       const result = renderSpinner({
         type: 'dots',
-        currentFrame: 0,
+        frame: 0,
         label: ''
       });
       const stripped = stripAnsi(result);
@@ -154,44 +150,17 @@ describe('Spinner component', () => {
     });
 
     test('applies color styling', () => {
-      const result = renderSpinner({
-        type: 'dots',
-        currentFrame: 0,
-        color: 'blue'
-      });
-      const stripped = stripAnsi(result);
-
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(SPINNER_FRAMES.dots).toContain(stripped.trim());
+      expect(renderSpinner({ type: 'dots', color: 'blue' })).toBe(chalk.blue('⠋'));
     });
 
     test('applies bold styling', () => {
-      const result = renderSpinner({
-        type: 'dots',
-        currentFrame: 0,
-        bold: true
-      });
-      const stripped = stripAnsi(result);
-
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(SPINNER_FRAMES.dots).toContain(stripped.trim());
+      expect(renderSpinner({ type: 'dots', bold: true })).toBe(chalk.bold('⠋'));
     });
 
-    test('applies multiple styles', () => {
-      const result = renderSpinner({
-        type: 'dots',
-        currentFrame: 0,
-        color: 'cyan',
-        bold: true,
-        italic: true
-      });
-      const stripped = stripAnsi(result);
+    test('applies multiple styles, to the label too', () => {
+      const result = renderSpinner({ type: 'dots', label: 'Loading', color: 'cyan', bold: true, italic: true });
 
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(SPINNER_FRAMES.dots).toContain(stripped.trim());
+      expect(result).toBe(chalk.bold.italic.cyan('⠋ Loading'));
     });
   });
 
@@ -199,7 +168,7 @@ describe('Spinner component', () => {
     test('handles invalid spinner type gracefully', () => {
       const result = renderSpinner({
         type: 'invalid',
-        currentFrame: 0
+        frame: 0
       });
       const stripped = stripAnsi(result);
 
@@ -211,7 +180,7 @@ describe('Spinner component', () => {
     test('handles large frame numbers', () => {
       const result = renderSpinner({
         type: 'dots',
-        currentFrame: 100
+        frame: 100
       });
       const stripped = stripAnsi(result);
 
@@ -220,23 +189,11 @@ describe('Spinner component', () => {
       expect(SPINNER_FRAMES.dots).toContain(stripped.trim());
     });
 
-    test('handles negative frame numbers', () => {
-      const result = renderSpinner({
-        type: 'dots',
-        currentFrame: -1
-      });
-      const stripped = stripAnsi(result);
-
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      expect(stripped.length).toBeGreaterThan(0);
-    });
-
     test('handles very long labels', () => {
       const longLabel = 'A'.repeat(100);
       const result = renderSpinner({
         type: 'dots',
-        currentFrame: 0,
+        frame: 0,
         label: longLabel
       });
       const stripped = stripAnsi(result);

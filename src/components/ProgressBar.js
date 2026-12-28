@@ -1,8 +1,8 @@
 // src/components/ProgressBar.js
 import { h, inject } from 'vue';
 import { applyStyles } from '@utils/renderUtils.js';
-import { VUETTY_VIEWPORT_STATE_KEY, VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { VUETTY_VIEWPORT_STATE_KEY } from '@core/vuettyKeys.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 
@@ -19,10 +19,6 @@ export default {
     max: {
       type: Number,
       default: 100
-    },
-    width: {
-      type: Number,
-      default: 40
     },
     char: {
       type: String,
@@ -62,33 +58,16 @@ export default {
   setup(props) {
     // Inject viewport state to trigger re-renders on resize
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
-
-    // Inject width context from parent (Box, etc.)
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
+    const { themed } = useComponentTheme('progressBar', props);
 
     return () => {
-      // Resolve width context (call function if it's a function for reactive width)
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
-
-      // Resolve colors from theme
-      const effectiveColor = props.color || theme?.components?.progressBar?.color || 'green';
-      const effectiveEmptyColor = props.emptyColor || theme?.components?.progressBar?.emptyColor || 'white';
-      const effectivePercentageColor =
-        props.percentageColor ||
-        theme?.components?.progressBar?.percentageColor ||
-        'white';
-
-      // Pass injected width and viewport version through props
+      // Pass the viewport version through props
       // The viewport version creates a reactive dependency - when it changes, Vue re-renders
       const enhancedProps = {
         ...props,
-        color: effectiveColor,
-        emptyColor: effectiveEmptyColor,
-        percentageColor: effectivePercentageColor,
-        _injectedWidth: injectedWidth,
+        color: themed('color', 'green'),
+        emptyColor: themed('emptyColor', 'white'),
+        percentageColor: themed('percentageColor', 'white'),
         _viewportVersion: viewportState ? viewportState.version : 0
       };
 
@@ -116,8 +95,8 @@ export function renderProgressBar(props) {
     percentageColor = 'white'
   } = props;
 
-  // Calculate percentage and widths (guard against max <= 0 and negative width)
-  const safeWidth = Math.max(0, width);
+  // Calculate percentage and widths (guard against max <= 0, null/negative width)
+  const safeWidth = Math.max(0, width ?? 40);
   let percentage;
   if (max > 0) {
     percentage = Math.min(100, Math.max(0, (value / max) * 100));
@@ -161,6 +140,15 @@ export function renderProgressBar(props) {
  */
 class ProgressBarRenderHandler extends RenderHandler {
   render(ctx) {
+    const { width } = ctx.props;
+    // Percentage: use the width computed by the layout
+    if (typeof width === 'string') {
+      return renderProgressBar({ ...ctx.props, width: ctx.getEffectiveWidth() ?? undefined });
+    }
+    // Without its own width, the bar fills a column but keeps its default size in a row
+    if (width == null && !ctx.inRow && ctx.imposedWidth !== undefined) {
+      return renderProgressBar(ctx.getSizedProps());
+    }
     return renderProgressBar(ctx.props);
   }
 }

@@ -1,23 +1,28 @@
 // src/components/Box.js
 import { h, provide, inject } from 'vue';
 import {
-  getTerminalWidth,
+  measureText,
   truncateWithAnsi,
   applyStyles,
   wrapText,
-  getSpaces
+  getSpaces,
+  countLines
 } from '@utils/renderUtils.js';
 import { adjustToHeight } from '@utils/heightUtils.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
-import { HEIGHT_CONTEXT_KEY } from '@core/heightContext.js';
-import { getViewportWidth } from '@core/renderContext.js';
-import { VUETTY_VIEWPORT_STATE_KEY, VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
+import {
+  VUETTY_VIEWPORT_STATE_KEY,
+  VUETTY_WIDTH_CONTEXT_KEY,
+  VUETTY_HEIGHT_CONTEXT_KEY
+} from '@core/vuettyKeys.js';
+import { useParentWidth, useParentHeight } from '@composables/useParentSize.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import { getAnsiFgCode, getAnsiBgCode, preserveBackground } from '@utils/colorUtils.js';
+import { resolveDimension } from '@utils/dimensions.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 import { renderChildrenCached } from '@core/memoization.js';
-import { getCacheConfig } from '@core/cacheConfig.js';
-import { countLines } from './renderHelpers.js';
+import { getCacheConfig } from '@infra/cacheConfig.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 
 // Pre-compiled regex
 const TRAILING_NEWLINES_REGEX = /\n+$/;
@@ -95,6 +100,8 @@ export function getBoxCacheStats() {
     bufferPoolMaxSize: getBufferPoolSize()
   };
 }
+
+cacheRegistry.register({ name: 'box', clear: clearBoxCaches, stats: getBoxCacheStats });
 
 /**
  * Border theme definitions for Box component
@@ -221,15 +228,20 @@ export default {
     }
   },
   setup(props, { slots }) {
-    const parentWidthContext = inject(WIDTH_CONTEXT_KEY, null);
-    const parentHeightContext = inject(HEIGHT_CONTEXT_KEY, null);
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
+    const { themedOrNone } = useComponentTheme('box', props);
+    const getParentWidth = useParentWidth();
+    const getParentHeight = useParentHeight();
+    // Outside of any container, the content can use the whole terminal
+    const getContainerWidth = useParentWidth(
+      () => viewportState?.width || process.stdout.columns || 80
+    );
 
     const getAvailableWidth = () => {
-      const boxWidth = props.width !== null && props.width !== undefined
-        ? props.width
-        : (typeof parentWidthContext === 'function' ? parentWidthContext() : parentWidthContext || getViewportWidth());
+      const parentWidth = getContainerWidth();
+      const boxWidth = resolveDimension(props.width, parentWidth) ?? parentWidth;
+
+      if (boxWidth === null || boxWidth === undefined) return null;
 
       const borderWidth = props.border ? 2 : 0;
       const paddingWidth = props.padding * 2;
@@ -239,9 +251,8 @@ export default {
     };
 
     const getAvailableHeight = () => {
-      const boxHeight = props.height !== null && props.height !== undefined
-        ? props.height
-        : (typeof parentHeightContext === 'function' ? parentHeightContext() : parentHeightContext);
+      const parentHeight = getParentHeight();
+      const boxHeight = resolveDimension(props.height, parentHeight) ?? parentHeight;
 
       if (boxHeight === null || boxHeight === undefined) return null;
 
@@ -252,64 +263,28 @@ export default {
       return availableHeight > 0 ? availableHeight : null;
     };
 
-    provide(WIDTH_CONTEXT_KEY, getAvailableWidth);
-    provide(HEIGHT_CONTEXT_KEY, getAvailableHeight);
+    provide(VUETTY_WIDTH_CONTEXT_KEY, getAvailableWidth);
+    provide(VUETTY_HEIGHT_CONTEXT_KEY, getAvailableHeight);
 
-    let lastInjectedWidth = undefined;
-    let lastInjectedHeight = undefined;
-    let lastViewportVersion = -1;
-    let cachedEnhancedProps = null;
-
-    return () => {
-      const children = slots.default ? slots.default() : [];
-
-      const injectedWidth = typeof parentWidthContext === 'function'
-        ? parentWidthContext()
-        : parentWidthContext;
-
-      const injectedHeight = typeof parentHeightContext === 'function'
-        ? parentHeightContext()
-        : parentHeightContext;
-
-      const viewportVersion = viewportState ? viewportState.version : 0;
-
-      if (
-        injectedWidth !== lastInjectedWidth ||
-        injectedHeight !== lastInjectedHeight ||
-        viewportVersion !== lastViewportVersion ||
-        !cachedEnhancedProps
-      ) {
-        lastInjectedWidth = injectedWidth;
-        lastInjectedHeight = injectedHeight;
-        lastViewportVersion = viewportVersion;
-
-        const effectiveColor = props.color !== undefined ? props.color : theme?.components?.box?.color;
-        const effectiveBg = props.bg !== undefined ? props.bg : theme?.components?.box?.bg;
-
-        cachedEnhancedProps = {
-          ...props,
-          _injectedWidth: injectedWidth,
-          _injectedHeight: injectedHeight,
-          _viewportVersion: viewportVersion
-        };
-
-        if (effectiveColor !== undefined && effectiveColor !== null) {
-          cachedEnhancedProps.color = effectiveColor;
-        }
-        if (effectiveBg !== undefined && effectiveBg !== null) {
-          cachedEnhancedProps.bg = effectiveBg;
-        }
-      }
-
-      return h('box', cachedEnhancedProps, children);
-    };
+    return () => h('box', {
+      ...props,
+      color: themedOrNone('color'),
+      bg: themedOrNone('bg'),
+      _injectedWidth: getParentWidth(),
+      _injectedHeight: getParentHeight(),
+      _viewportVersion: viewportState ? viewportState.version : 0
+    }, slots.default?.() ?? []);
   }
 };
 
 /**
  * Render a box with optional border
+ *
+ * @param {string} content
+ * @param {Object} props
+ * @param {number} [targetHeight] - Total height to fill, chrome included
  */
-export function renderBox(content, props, _depth) {
+export function renderBox(content, props, targetHeight) {
   const {
     border = false,
     borderStyle = 'rounded',
@@ -320,7 +295,6 @@ export function renderBox(content, props, _depth) {
     paddingBottom,
     width,
     _injectedWidth,
-    _targetHeight,
     title = null,
     titleAlign = 'left',
     titlePadding = 1,
@@ -335,12 +309,12 @@ export function renderBox(content, props, _depth) {
   const effectivePaddingTop = paddingTop !== undefined && paddingTop !== null ? paddingTop : padding;
   const effectivePaddingBottom = paddingBottom !== undefined && paddingBottom !== null ? paddingBottom : padding;
 
-  // Calculate content height constraint if _targetHeight is provided
+  // Calculate content height constraint if targetHeight is provided
   let contentHeightConstraint = null;
-  if (_targetHeight !== undefined && _targetHeight > 0) {
+  if (targetHeight !== undefined && targetHeight > 0) {
     const borderHeight = border ? 2 : 0;
     const paddingHeight = effectivePaddingTop + effectivePaddingBottom;
-    contentHeightConstraint = Math.max(0, _targetHeight - borderHeight - paddingHeight);
+    contentHeightConstraint = Math.max(0, targetHeight - borderHeight - paddingHeight);
   }
 
   // Only use explicit bg prop, don't fallback to theme background
@@ -379,7 +353,7 @@ export function renderBox(content, props, _depth) {
   // Calculate minimum width for title
   let minInteriorWidthForTitle = 0;
   if (title && title.trim()) {
-    const titleWidth = getTerminalWidth(title) + titlePadding * 2;
+    const titleWidth = measureText(title) + titlePadding * 2;
     minInteriorWidthForTitle = titleWidth + 4;
   }
 
@@ -406,7 +380,7 @@ export function renderBox(content, props, _depth) {
     for (let i = 0; i < allLines.length; i++) {
       const line = allLines[i];
       if (line.trim() !== '') {
-        const w = getTerminalWidth(line);
+        const w = measureText(line);
         if (w > maxWidth) maxWidth = w;
       }
     }
@@ -454,13 +428,13 @@ export function renderBox(content, props, _depth) {
       let topBorderContent;
       if (title && title.trim()) {
         const paddedTitle = getSpaces(titlePadding) + title + getSpaces(titlePadding);
-        const titleWidth = getTerminalWidth(paddedTitle);
+        const titleWidth = measureText(paddedTitle);
 
         if (titleWidth > interiorWidth - 4) {
           const maxTitleWidth = interiorWidth - 4 - titlePadding * 2;
           const truncatedTitle = truncateWithAnsi(title, Math.max(1, maxTitleWidth - 1)) + '…';
           const newPaddedTitle = getSpaces(titlePadding) + truncatedTitle + getSpaces(titlePadding);
-          const newTitleWidth = getTerminalWidth(newPaddedTitle);
+          const newTitleWidth = measureText(newPaddedTitle);
           const remainingWidth = interiorWidth - newTitleWidth;
 
           // Style the title, then preserve background across any resets
@@ -541,7 +515,7 @@ export function renderBox(content, props, _depth) {
     // Content lines
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
-      const visualWidth = getTerminalWidth(line);
+      const visualWidth = measureText(line);
       const paddingNeeded = Math.max(0, contentWidth - visualWidth);
 
       // Calculate left and right padding based on alignment
@@ -631,14 +605,13 @@ export function renderBox(content, props, _depth) {
  */
 class BoxRenderHandler extends RenderHandler {
   render(ctx) {
-    const { node, depth, absX } = ctx;
+    const { node, absX } = ctx;
     const props = ctx.props;
     const hasBorder = props.border !== false;
     const paddingTop = props.paddingTop ?? props.padding ?? 0;
-    const paddingLeft = props.paddingLeft ?? props.padding ?? 0;
 
+    // Only for Y: the X of the children in the layout includes the border and padding
     const contentYOffset = (hasBorder ? 1 : 0) + paddingTop;
-    const contentXOffset = (hasBorder ? 1 : 0) + paddingLeft;
 
     let boxContent;
     if (ctx.children.length > 0) {
@@ -651,7 +624,7 @@ class BoxRenderHandler extends RenderHandler {
         for (const child of ctx.children) {
           if (child.type === 'comment') continue;
           const childOut = ctx.renderChild(child, {
-            parentAbsX: absX + contentXOffset,
+            parentAbsX: absX,
             yOffset: contentYOffset + innerYOffset,
             inRow: false
           });
@@ -665,7 +638,7 @@ class BoxRenderHandler extends RenderHandler {
         let innerYOffset = 0;
         boxContent = renderChildrenCached(node, (child) => {
           const childOut = ctx.renderChild(child, {
-            parentAbsX: absX + contentXOffset,
+            parentAbsX: absX,
             yOffset: contentYOffset + innerYOffset,
             inRow: false
           });
@@ -677,15 +650,7 @@ class BoxRenderHandler extends RenderHandler {
       boxContent = ctx.text;
     }
 
-    // Width injection
-    const width = ctx.getEffectiveWidth();
-    const needsWidth = width !== null && props.width == null;
-    if (needsWidth) node.props.width = width;
-
-    const output = renderBox(boxContent, props, depth);
-
-    if (needsWidth) delete node.props.width;
-    return output;
+    return renderBox(boxContent, ctx.getSizedProps(), ctx.imposedHeight);
   }
 }
 

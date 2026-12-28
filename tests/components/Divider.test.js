@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderDivider } from '../../src/components/Divider.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -67,8 +68,8 @@ describe('Divider component', () => {
 
     test('renders divider with color prop', () => {
       const result = renderDivider({ char: '-', length: 10, color: 'red' });
-      // Color will be applied via applyStyles, result should include the divider
-      expect(result).toBeTruthy();
+
+      expect(result).toBe(chalk.red('-'.repeat(10) + '\n'));
     });
 
     test('handles zero length', () => {

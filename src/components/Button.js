@@ -7,7 +7,7 @@ import {
   VUETTY_INSTANCE_KEY,
   VUETTY_THEME_KEY
 } from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { useParentWidth } from '@composables/useParentSize.js';
 import { KEY_ENTER } from '@utils/keyParser.js';
 import { getChalkColorChain } from '@utils/colorUtils.js';
 import { boxProps } from '@core/layoutProps.js';
@@ -84,7 +84,8 @@ export default {
     bg: String,
 
     // Visual modifiers
-    bold: Boolean,
+    // No Boolean casting when absent: the variant decides
+    bold: { type: Boolean, default: undefined },
     italic: Boolean,
     dim: Boolean,
 
@@ -117,9 +118,9 @@ export default {
   emits: ['click', 'focus', 'blur'],
 
   setup(props, { emit }) {
-    const inputManager = inject(VUETTY_INPUT_MANAGER_KEY);
+    const inputManager = inject(VUETTY_INPUT_MANAGER_KEY, null);
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
+    const getParentWidth = useParentWidth();
     const vuettyInstance = inject(VUETTY_INSTANCE_KEY, null);
     const theme = inject(VUETTY_THEME_KEY, null);
 
@@ -128,6 +129,22 @@ export default {
 
     // Pressed state for visual feedback
     const isPressed = ref(false);
+    let pressTimer = null;
+
+    function resetPressedSoon() {
+      clearTimeout(pressTimer);
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        isPressed.value = false;
+      }, 250);
+    }
+
+    // Merge theme variants with default variants only when theme changes
+    const effectiveVariants = computed(() => (
+      theme?.components?.button?.variants
+        ? { ...BUTTON_VARIANTS, ...theme.components.button.variants }
+        : BUTTON_VARIANTS
+    ));
 
     // Computed: Check if this component is focused
     const isFocused = computed(() => {
@@ -154,11 +171,7 @@ export default {
         // Visual feedback: pressed state
         isPressed.value = true;
         emit('click');
-
-        // Reset pressed state after brief delay
-        setTimeout(() => {
-          isPressed.value = false;
-        }, 250);
+        resetPressedSoon();
 
         return true; // consumed
       }
@@ -174,10 +187,15 @@ export default {
 
       // Handle release event
       if (mouseEvent.action === 'left_release') {
+        clearTimeout(pressTimer);
+        pressTimer = null;
         // Clear pressed state on release
         isPressed.value = false;
         return;
       }
+
+      // The wheel is not a click
+      if (mouseEvent.action?.startsWith('wheel')) return;
 
       // Handle click event (left_click)
       // Visual feedback: pressed state
@@ -192,47 +210,38 @@ export default {
         alt: mouseEvent.alt
       });
 
-      // Reset pressed state after brief delay (for visual feedback)
-      setTimeout(() => {
-        isPressed.value = false;
-      }, 250);
+      resetPressedSoon();
     }
 
     // Register component with InputManager
-    inputManager.registerComponent(componentId, handleKey, {
+    inputManager?.registerComponent(componentId, handleKey, {
       disabled: props.disabled
     });
 
-    vuettyInstance.registerClickHandler(componentId, handleClick);
+    vuettyInstance?.registerClickHandler(componentId, handleClick);
 
     // Cleanup on unmount
     onUnmounted(() => {
-      inputManager.unregisterComponent(componentId);
-      vuettyInstance.unregisterClickHandler(componentId);
+      clearTimeout(pressTimer);
+      pressTimer = null;
+      inputManager?.unregisterComponent(componentId);
+      vuettyInstance?.unregisterClickHandler(componentId);
     });
 
     // Watch disabled prop
     watch(() => props.disabled, (newVal) => {
-      inputManager.setComponentDisabled(componentId, newVal);
+      inputManager?.setComponentDisabled(componentId, newVal);
     });
 
     // Render
     return () => {
-      // Resolve width context
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
-
-      // Merge theme variants with default variants
-      const effectiveVariants = theme?.components?.button?.variants
-        ? { ...BUTTON_VARIANTS, ...theme.components.button.variants }
-        : BUTTON_VARIANTS;
+      const injectedWidth = getParentWidth();
 
       return h('button', {
         ...props,
         _componentId: componentId,
         _clickable: true,
-        _variants: effectiveVariants,
+        _variants: effectiveVariants.value,
         isFocused: isFocused.value,
         isPressed: isPressed.value,
         _injectedWidth: injectedWidth,
@@ -318,7 +327,7 @@ export function renderButton(props) {
     align: fullWidth ? 'center' : undefined  // Center text when fullWidth
   };
 
-  return renderBox(styledLabel, boxProps, 0);
+  return renderBox(styledLabel, boxProps);
 }
 
 /**
@@ -326,22 +335,13 @@ export function renderButton(props) {
  */
 class ButtonRenderHandler extends RenderHandler {
   render(ctx) {
-    const { node } = ctx;
-    const props = ctx.props;
+    const { props } = ctx;
 
-    // Button only uses parent width if fullWidth is enabled
-    const originalWidth = props.width;
-    if (!props.fullWidth) {
-      delete node.props.width;
-    }
+    // The parent width only applies with fullWidth; the button's own width always does
+    const usesWidth = props.fullWidth || props.width != null;
+    const width = usesWidth ? ctx.getEffectiveWidth() : undefined;
 
-    const output = renderButton(props);
-
-    if (originalWidth !== undefined) {
-      node.props.width = originalWidth;
-    }
-
-    return output;
+    return renderButton({ ...props, width: width ?? undefined });
   }
 }
 

@@ -1,7 +1,8 @@
 // src/components/Spinner.js
-import { h, ref, watch, onUnmounted, nextTick, inject } from 'vue';
-import { VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
+import { h, watch } from 'vue';
 import { applyStyles, getSpaces } from '@utils/renderUtils.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
+import { useAnimationLoop } from '@composables/useAnimationLoop.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 
@@ -17,6 +18,10 @@ export const SPINNER_FRAMES = {
   clock: ['🕐', '🕑', '🕒', '🕓', '🕔', '🕕', '🕖', '🕗', '🕘', '🕙', '🕚', '🕛'],
   box: ['▖', '▘', '▝', '▗']
 };
+
+function getFrames(type) {
+  return SPINNER_FRAMES[type] || SPINNER_FRAMES.dots;
+}
 
 /**
  * Spinner component - Self-animating loading indicator with v-model support
@@ -56,85 +61,28 @@ export default {
     ...boxProps
   },
   setup(props) {
-    const theme = inject(VUETTY_THEME_KEY, null);
-    const currentFrame = ref(0);
-    const isAnimating = ref(false);
-    let animationTimerId = null;
-
-    /**
-     * Start the animation loop
-     */
-    function startAnimation() {
-      if (isAnimating.value) return;
-      isAnimating.value = true;
-      currentFrame.value = 0;
-      animate();
-    }
-
-    /**
-     * Stop the animation loop
-     */
-    function stopAnimation() {
-      isAnimating.value = false;
-      if (animationTimerId !== null) {
-        clearTimeout(animationTimerId);
-        animationTimerId = null;
-      }
-      currentFrame.value = 0;
-    }
-
-    /**
-     * Animation loop - advances frame and schedules next iteration
-     */
-    function animate() {
-      if (!isAnimating.value) return;
-
-      const frames = SPINNER_FRAMES[props.type] || SPINNER_FRAMES.dots;
-      currentFrame.value = (currentFrame.value + 1) % frames.length;
-
-      nextTick(() => {
-        if (isAnimating.value) {
-          animationTimerId = setTimeout(animate, props.interval);
-        }
-      });
-    }
+    const { themed } = useComponentTheme('spinner', props);
+    const animation = useAnimationLoop(() => props.interval);
 
     // Watch modelValue to control animation
     watch(
       () => props.modelValue,
       (isActive) => {
-        isActive ? startAnimation() : stopAnimation();
+        isActive ? animation.start() : animation.stop();
       },
       { immediate: true }
     );
 
-    // Reset frame if type changes
-    watch(() => props.type, () => {
-      if (isAnimating.value) {
-        currentFrame.value = 0;
-      }
-    });
-
-    // Restart animation with new interval
-    watch(() => props.interval, () => {
-      if (isAnimating.value) {
-        stopAnimation();
-        startAnimation();
-      }
-    });
-
-    // Cleanup on unmount
-    onUnmounted(() => {
-      stopAnimation();
+    // Start over with the new frames or interval
+    watch([() => props.type, () => props.interval], () => {
+      if (animation.isRunning()) animation.restart();
     });
 
     return () => {
-      const effectiveColor = props.color || theme?.components?.spinner?.color;
-
       return h('spinner', {
         ...props,
-        color: effectiveColor,
-        frame: currentFrame.value
+        color: themed('color'),
+        frame: animation.frame.value % getFrames(props.type).length
       });
     };
   }
@@ -162,7 +110,7 @@ export function renderSpinner(props) {
   const effectivePaddingLeft = paddingLeft ?? padding ?? 0;
   const effectivePaddingRight = paddingRight ?? padding ?? 0;
 
-  const frames = SPINNER_FRAMES[type] || SPINNER_FRAMES.dots;
+  const frames = getFrames(type);
   const spinnerChar = frames[frame % frames.length];
 
   const parts = labelPosition === 'left'

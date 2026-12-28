@@ -6,10 +6,13 @@
  */
 
 import { describe, expect, mock, test } from 'bun:test';
-import { VUETTY_INPUT_MANAGER_KEY } from '../../src/core/vuettyKeys.js';
-
-const realVue = await import('vue');
-const { reactive, nextTick } = realVue;
+import { nextTick, reactive } from 'vue';
+import Checkbox from '../../src/components/Checkbox.js';
+import Radiobox from '../../src/components/Radiobox.js';
+import Table from '../../src/components/Table.js';
+import Tabs from '../../src/components/Tabs.js';
+import { VUETTY_INPUT_MANAGER_KEY, VUETTY_INSTANCE_KEY } from '../../src/core/vuettyKeys.js';
+import { runSetup } from '../helpers/test-utils.js';
 
 const mockInputManager = {
   registerComponent: mock(() => {}),
@@ -24,23 +27,6 @@ const mockVuettyInstance = {
   unregisterClickHandler: mock(() => {})
 };
 
-const mockInject = mock((key, defaultValue) => {
-  if (key === VUETTY_INPUT_MANAGER_KEY) return mockInputManager;
-  if (key === 'vuetty-instance') return mockVuettyInstance;
-  return defaultValue ?? null;
-});
-
-mock.module('vue', () => ({
-  ...realVue,
-  inject: mockInject,
-  onUnmounted: mock(() => {})
-}));
-
-const Table = (await import('../../src/components/Table.js')).default;
-const Checkbox = (await import('../../src/components/Checkbox.js')).default;
-const Radiobox = (await import('../../src/components/Radiobox.js')).default;
-const Tabs = (await import('../../src/components/Tabs.js')).default;
-
 const END = { key: 'end' };
 const UP = { key: 'up' };
 const DOWN = { key: 'down' };
@@ -51,9 +37,33 @@ function setupComponent(Component, props) {
     handler = fn;
   });
   const emit = mock(() => {});
-  const render = Component.setup(props, { emit, slots: {} });
+  const render = runSetup(Component, props, { emit }, {
+    [VUETTY_INPUT_MANAGER_KEY]: mockInputManager,
+    [VUETTY_INSTANCE_KEY]: mockVuettyInstance
+  });
   return { render, getHandler: () => handler, emit };
 }
+
+describe('Click handling', () => {
+  for (const [name, Component, props] of [
+    ['Table', Table, { headers: [], rows: [], height: 5, modelValue: null }],
+    ['Checkbox', Checkbox, { options: [], modelValue: [], height: 5 }],
+    ['Radiobox', Radiobox, { options: [], modelValue: null, height: 5 }],
+    ['Tabs', Tabs, { tabs: [], modelValue: null }]
+  ]) {
+    test(`${name}: click handler registered on the instance focuses the component`, () => {
+      mockVuettyInstance.registerClickHandler.mockClear();
+      mockInputManager.focus.mockClear();
+      setupComponent(Component, props);
+
+      expect(mockVuettyInstance.registerClickHandler).toHaveBeenCalledTimes(1);
+      const [id, handleClick] = mockVuettyInstance.registerClickHandler.mock.calls[0];
+      handleClick({ action: 'left_click', x: 1, y: 1 });
+
+      expect(mockInputManager.focus).toHaveBeenCalledWith(id);
+    });
+  }
+});
 
 describe('Empty list navigation (END key)', () => {
   test('Table: END on empty rows keeps highlightedIndex >= 0', () => {

@@ -1,35 +1,14 @@
 // src/components/SelectInput.js
 import { h, inject, computed } from 'vue';
-import { VUETTY_VIEWPORT_STATE_KEY, VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { VUETTY_VIEWPORT_STATE_KEY } from '@core/vuettyKeys.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import { useNavigableList } from '@composables/useNavigableList.js';
-import chalk from 'chalk';
-import { applyStyles } from '@utils/renderUtils.js';
 import { getChalkColor } from '@utils/colorUtils.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
-import { padLabelToWidth, maxDisplayWidthOf, resolveHintText, renderNoDataBox, formatScrollIndicator } from './renderHelpers.js';
+import { normalizeOption, renderVerticalOptions } from './optionList.js';
 
 let selectInputIdCounter = 0;
-
-/**
- * Normalize option to consistent format
- */
-function normalizeOption(opt, index) {
-  if (typeof opt === 'object' && opt !== null) {
-    return {
-      value: opt.value !== undefined ? opt.value : index,
-      // Use ?? so falsy values (0, false, '') don't degrade to '[object Object]'
-      label: opt.label ?? String(opt.value ?? opt),
-      disabled: opt.disabled || false
-    };
-  }
-  return {
-    value: opt,
-    label: String(opt),
-    disabled: false
-  };
-}
 
 /**
  * SelectInput component - Interactive selection list
@@ -63,7 +42,7 @@ export default {
       default: 10
     },
     width: {
-      type: Number,
+      type: [Number, String],
       default: undefined
     },
 
@@ -115,18 +94,13 @@ export default {
   setup(props, { emit }) {
     // Inject viewport state to trigger re-renders on resize
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
-
-    // Inject width context from parent (Box, etc.)
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
+    const { themed, themedOrNone } = useComponentTheme('selectInput', props);
 
     // Generate unique component ID
     const componentId = `selectinput-${++selectInputIdCounter}`;
 
     // Normalize options to consistent format
-    const normalizedItems = computed(() => {
-      return props.options.map((opt, index) => normalizeOption(opt, index));
-    });
+    const normalizedItems = computed(() => (props.options || []).map(normalizeOption));
 
     // Use navigable list composable
     const navigation = useNavigableList({
@@ -141,25 +115,11 @@ export default {
 
     // Render
     return () => {
-      // Resolve width context (call function if it's a function for reactive width)
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
-
-      // Resolve colors from theme
-      const effectiveFocusColor = props.focusColor || theme?.components?.selectInput?.focusColor || 'cyan';
-      const effectiveSelectedColor = props.selectedColor || theme?.components?.selectInput?.selectedColor || 'green';
-      const effectiveHighlightColor =
-        props.highlightColor ||
-        theme?.components?.selectInput?.highlightColor ||
-        'yellow';
-      const effectiveColor = props.color || theme?.components?.selectInput?.color;
-      const effectiveBg = props.bg !== undefined ? props.bg : theme?.components?.selectInput?.bg;
-
-      // Pass injected width and viewport version through props
+      // Pass the viewport version through props
       // The viewport version creates a reactive dependency - when it changes, Vue re-renders
       return h('selectinput', {
         ...props,
+        options: normalizedItems.value,
         _componentId: componentId,
         _clickable: true,
         highlightedIndex: navigation.highlightedIndex.value,
@@ -167,12 +127,11 @@ export default {
         selectedIndices: navigation.selectedIndices.value,
         scrollOffset: navigation.scrollOffset.value,
         isFocused: navigation.isFocused.value,
-        focusColor: effectiveFocusColor,
-        selectedColor: effectiveSelectedColor,
-        highlightColor: effectiveHighlightColor,
-        color: effectiveColor,
-        bg: effectiveBg,
-        _injectedWidth: injectedWidth,
+        focusColor: themed('focusColor', 'cyan'),
+        selectedColor: themed('selectedColor', 'green'),
+        highlightColor: themed('highlightColor', 'yellow'),
+        color: themed('color'),
+        bg: themedOrNone('bg'),
         _viewportVersion: viewportState ? viewportState.version : 0
       });
     };
@@ -184,141 +143,42 @@ export default {
  */
 export function renderSelectInput(props) {
   const {
-    options = [],
     modelValue = null,
-    label = '',
-    height = 10,
-    highlightedIndex = 0,
     selectedIndex = -1,
     selectedIndices = [],
-    scrollOffset = 0,
-    isFocused = false,
-    focusColor = 'cyan',
     selectedColor = 'green',
     highlightColor = 'yellow',
-    disabled = false,
-    hint = 'default',
     marker = '●',
     highlightMarker = '▸',
     multiple = false
   } = props;
 
-  let output = '';
-
-  // Render label
-  if (label) {
-    const labelText = isFocused && !disabled ? `${chalk.bold(label)}` : label;
-    output += applyStyles(labelText, props) + '\n';
+  function isSelected(option, index) {
+    if (!multiple) return index === selectedIndex || option.value === modelValue;
+    return Array.isArray(modelValue)
+      ? modelValue.includes(option.value)
+      : selectedIndices.includes(index);
   }
 
-  // If no options
-  if (options.length === 0) {
-    const borderColor = isFocused && !disabled ? focusColor : props.color;
-    const borderChalk = borderColor ? getChalkColor(borderColor) : chalk;
-    const borderStyle = (isFocused && !disabled) ? borderChalk.bold : borderChalk;
+  const selectedIndicator = getChalkColor(selectedColor).bold(`${marker} `);
+  const highlightIndicator = getChalkColor(highlightColor).bold(`${highlightMarker} `);
 
-    return output + renderNoDataBox(borderStyle);
+  function renderIndicator(option) {
+    if (option.isSelected) return selectedIndicator;
+    if (option.isHighlighted) return highlightIndicator;
+    return '  ';
   }
 
-  // Calculate max width for options
-  const maxWidth = maxDisplayWidthOf(
-    options,
-    opt => opt.label || String(opt.value),
-    20
-  );
-
-  // Determine inner width (inside borders)
-  // If props.width is provided, it's the inner width (from render.js logic)
-  // Otherwise calculate from content
-  const innerWidth = props.width ? props.width : (maxWidth + 4);
-
-  // Variable used for padding text content (subtract 2 for indicator "● " or "▸ ")
-  const contentWidth = innerWidth - 2;
-
-  // Border style (bold when focused)
-  const borderColor = isFocused && !disabled ? focusColor : props.color;
-  const borderChalk = borderColor ? getChalkColor(borderColor) : chalk;
-  const borderStyle = (isFocused && !disabled) ? borderChalk.bold : borderChalk;
-
-  // Top border
-  output += borderStyle('┌' + '─'.repeat(innerWidth) + '┐') + '\n';
-
-  // Always show exactly 'height' rows (or total options if less)
-  const visibleCount = Math.min(height, options.length);
-
-  // Render visible options
-  for (let i = 0; i < visibleCount; i++) {
-    const globalIndex = scrollOffset + i;
-    const option = options[globalIndex];
-
-    if (option) {
-      const isHighlighted = isFocused && globalIndex === highlightedIndex;
-
-      // Check if option is selected (handle both single and multi-select)
-      let isSelected = false;
-      if (multiple) {
-        // Multi-select: check if value is in modelValue array or selectedIndices
-        if (Array.isArray(modelValue)) {
-          isSelected = modelValue.includes(option.value);
-        } else if (selectedIndices && selectedIndices.length > 0) {
-          isSelected = selectedIndices.includes(globalIndex);
-        }
-      } else {
-        // Single select: check selectedIndex or modelValue match
-        isSelected = globalIndex === selectedIndex || option.value === modelValue;
-      }
-
-      const optionLabel = option.label || String(option.value);
-
-      // Build indicator
-      let indicator = '  ';
-      if (isSelected) {
-        indicator = getChalkColor(selectedColor).bold(`${marker} `);
-      } else if (isHighlighted) {
-        indicator = getChalkColor(highlightColor).bold(`${highlightMarker} `);
-      }
-
-      // Build option text - pad/truncate to width (unicode-safe)
-      let optionText = padLabelToWidth(optionLabel, contentWidth);
-
-      // Apply styling
-      if (isHighlighted && isFocused && !disabled) {
-        optionText = getChalkColor(highlightColor).bold.inverse(optionText);
-      } else if (isSelected) {
-        optionText = getChalkColor(selectedColor).bold(optionText);
-      } else if (option.disabled) {
-        optionText = chalk.dim(optionText);
-      }
-
-      output += borderStyle('│') + indicator + optionText + borderStyle('│') + '\n';
-    } else {
-      // Empty row to maintain consistent height
-      const emptyRow = '  ' + ''.padEnd(contentWidth, ' ');
-      output += borderStyle('│') + emptyRow + borderStyle('│') + '\n';
-    }
-  }
-
-  // Bottom border
-  output += borderStyle('└' + '─'.repeat(innerWidth) + '┘');
-
-  // Helper text
-  if (isFocused && !disabled) {
-    const defaultHint = multiple
+  return renderVerticalOptions(props, {
+    isSelected,
+    renderIndicator,
+    indicatorWidth: 2,
+    widthOverhead: 4,
+    borderColor: props.color,
+    defaultHint: multiple
       ? '↑↓ Navigate • Space to toggle • Enter to confirm • Tab to next field'
-      : '↑↓ Navigate • Enter to select • Tab to next field';
-    const hintText = resolveHintText(hint, defaultHint);
-
-    if (hintText) {
-      output += '\n' + chalk.dim(hintText);
-    }
-  }
-
-  // Scroll indicator
-  if (options.length > height) {
-    output += '\n' + chalk.dim(formatScrollIndicator(scrollOffset, height, options.length));
-  }
-
-  return output;
+      : '↑↓ Navigate • Enter to select • Tab to next field'
+  });
 }
 
 /**
@@ -326,20 +186,10 @@ export function renderSelectInput(props) {
  */
 class SelectInputRenderHandler extends RenderHandler {
   render(ctx) {
-    const { node } = ctx;
     const width = ctx.getEffectiveWidth();
 
-    if (width !== null) {
-      node.props.width = width;
-    }
-
-    const output = renderSelectInput(ctx.props);
-
-    if (width !== null) {
-      delete node.props.width;
-    }
-
-    return output;
+    // Borders are drawn outside of the width given to the renderer
+    return renderSelectInput(ctx.getSizedProps(width === null ? null : Math.max(1, width - 2)));
   }
 }
 

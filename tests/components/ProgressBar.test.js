@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderProgressBar } from '../../src/components/ProgressBar.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -143,14 +144,10 @@ describe('ProgressBar component', () => {
         percentageColor: 'yellow',
         width: 20
       });
-      const stripped = stripAnsi(result);
 
-      expect(result).toBeTruthy();
-      expect(typeof result).toBe('string');
-      // Should contain percentage and brackets
-      expect(stripped).toContain('50%');
-      expect(stripped).toContain('[');
-      expect(stripped).toContain(']');
+      expect(result).toBe(
+        '[' + chalk.blue('█'.repeat(10)) + chalk.dim.gray('░'.repeat(10)) + ']' + chalk.yellow(' 50%')
+      );
     });
 
     test('handles value exceeding max', () => {

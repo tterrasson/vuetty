@@ -1,25 +1,6 @@
 // src/components/renderHelpers.js
 // Shared helpers for component render functions (kept free of component state)
-import { getTerminalWidth, getSpaces, truncateWithAnsi } from '@utils/renderUtils.js';
-
-/**
- * Pad or truncate a label to an exact terminal display width.
- * Unlike String.padEnd/substring, this is safe for wide characters
- * (CJK, emoji) and never splits surrogate pairs.
- *
- * @param {string} label - Label to pad/truncate
- * @param {number} maxWidth - Target display width (<= 0 yields '')
- * @returns {string} Label occupying exactly maxWidth columns (or '')
- */
-export function padLabelToWidth(label, maxWidth) {
-  if (maxWidth <= 0) return '';
-
-  const width = getTerminalWidth(label);
-  if (width > maxWidth) {
-    return truncateWithAnsi(label, maxWidth);
-  }
-  return label + getSpaces(maxWidth - width);
-}
+import { measureText, getScrollRange } from '@utils/renderUtils.js';
 
 /**
  * Largest display width across a list of items, computed with a plain loop
@@ -33,25 +14,10 @@ export function padLabelToWidth(label, maxWidth) {
 export function maxDisplayWidthOf(items, getLabel, minimum = 0) {
   let max = minimum;
   for (let i = 0; i < items.length; i++) {
-    const width = getTerminalWidth(getLabel(items[i]));
+    const width = measureText(getLabel(items[i]));
     if (width > max) max = width;
   }
   return max;
-}
-
-/**
- * Count the number of lines in a rendered string output.
- *
- * @param {string} str - Rendered output
- * @returns {number} Line count (0 for empty input)
- */
-export function countLines(str) {
-  if (!str) return 0;
-  let count = 1;
-  for (let i = 0; i < str.length; i++) {
-    if (str.charCodeAt(i) === 10) count++;
-  }
-  return count;
 }
 
 /**
@@ -91,9 +57,7 @@ export function renderNoDataBox(borderStyle, message = 'No options', width = 20)
  * @returns {string} Formatted indicator text
  */
 export function formatScrollIndicator(scrollOffset, visibleCount, total, unit = '') {
-  const scrollPercent = Math.round((scrollOffset / Math.max(1, total - visibleCount)) * 100);
-  const start = scrollOffset + 1;
-  const end = Math.min(scrollOffset + visibleCount, total);
+  const { start, end, percent } = getScrollRange(scrollOffset, visibleCount, total);
   const unitSuffix = unit ? ` ${unit}` : '';
-  return `[${scrollPercent}% - showing ${start}-${end} of ${total}${unitSuffix}]`;
+  return `[${percent}% - showing ${start}-${end} of ${total}${unitSuffix}]`;
 }

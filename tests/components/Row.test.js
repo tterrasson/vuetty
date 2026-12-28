@@ -163,8 +163,7 @@ describe('Row component', () => {
       const vnode = renderFn();
 
       expect(vnode.type).toBe('row');
-      // Children can be null or undefined when no slots
-      expect(vnode.children === null || vnode.children === undefined).toBe(true);
+      expect(vnode.children.length).toBe(0);
     });
 
     test('includes enhanced props from context', () => {

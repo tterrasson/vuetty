@@ -3,9 +3,10 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderList } from '../../src/components/List.js';
 import { stripAnsi } from '../helpers/test-utils.js';
-import { getTerminalWidth } from '../../src/utils/renderUtils.js';
+import { measureText } from '../../src/utils/renderUtils.js';
 
 describe('List component', () => {
   const items = [
@@ -118,33 +119,20 @@ describe('List component', () => {
   });
 
   test('respects color prop', () => {
-    const result = renderList({
-      items,
-      color: 'green'
-    });
+    const result = renderList({ items, color: 'green' });
 
-    expect(result).toBeTruthy();
-    expect(typeof result).toBe('string');
+    expect(result.split('\n')[0]).toBe('  ' + chalk.green('Alpha'.padEnd(22)));
   });
 
-  test('respects bold prop', () => {
-    const result = renderList({
-      items,
-      bold: true
-    });
-
-    expect(result).toBeTruthy();
-    expect(typeof result).toBe('string');
+  test('respects bold and dim props', () => {
+    expect(renderList({ items, bold: true })).toContain(chalk.bold('Beta'.padEnd(22)));
+    expect(renderList({ items, dim: true })).toContain(chalk.dim('Beta'.padEnd(22)));
   });
 
-  test('respects dim prop', () => {
-    const result = renderList({
-      items,
-      dim: true
-    });
+  test('styles the highlighted item with highlightColor only', () => {
+    const lines = renderList({ items, color: 'green', highlightedValue: 'beta', highlightColor: 'red' }).split('\n');
 
-    expect(result).toBeTruthy();
-    expect(typeof result).toBe('string');
+    expect(lines[1]).toBe(chalk.red.bold('• ') + chalk.red('Beta'.padEnd(22)));
   });
 
   test('handles mixed item formats', () => {
@@ -175,7 +163,7 @@ describe('List unicode edge cases', () => {
     const line = stripped.split('\n')[0];
 
     // 2 chars marker area + 8 chars content
-    expect(getTerminalWidth(line)).toBe(10);
+    expect(measureText(line)).toBe(10);
   });
 
   test('does not split surrogate pairs when truncating emoji labels', () => {

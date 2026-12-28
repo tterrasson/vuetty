@@ -3,37 +3,15 @@
  * (falsy values like 0/false must not degrade to '[object Object]')
  */
 
-import { describe, expect, mock, test } from 'bun:test';
-import { VUETTY_INPUT_MANAGER_KEY } from '../../src/core/vuettyKeys.js';
-
-const realVue = await import('vue');
-
-const mockInputManager = {
-  registerComponent: mock(() => {}),
-  unregisterComponent: mock(() => {}),
-  setComponentDisabled: mock(() => {}),
-  isFocused: mock(() => false),
-  focus: mock(() => {})
-};
-
-const mockInject = mock((key, defaultValue) => {
-  if (key === VUETTY_INPUT_MANAGER_KEY) return mockInputManager;
-  return defaultValue ?? null;
-});
-
-mock.module('vue', () => ({
-  ...realVue,
-  inject: mockInject,
-  onUnmounted: mock(() => {})
-}));
-
-const List = (await import('../../src/components/List.js')).default;
-const Tabs = (await import('../../src/components/Tabs.js')).default;
-const { renderSelectInput } = await import('../../src/components/SelectInput.js');
+import { describe, expect, test } from 'bun:test';
+import List from '../../src/components/List.js';
+import Tabs from '../../src/components/Tabs.js';
+import { renderSelectInput } from '../../src/components/SelectInput.js';
+import { runSetup } from '../helpers/test-utils.js';
 
 describe('Item normalization edge cases', () => {
   test('List normalizes item with value 0 to label "0"', () => {
-    const render = List.setup({ items: [{ value: 0 }, { value: false }] });
+    const render = runSetup(List, { items: [{ value: 0 }, { value: false }] });
     const vnode = render();
 
     expect(vnode.props.items.map(i => i.label)).toEqual(['0', 'false']);
@@ -41,7 +19,7 @@ describe('Item normalization edge cases', () => {
   });
 
   test('List keeps index fallback for items without value', () => {
-    const render = List.setup({ items: [{ label: 'First' }, 'plain'] });
+    const render = runSetup(List, { items: [{ label: 'First' }, 'plain'] });
     const vnode = render();
 
     expect(vnode.props.items[0].value).toBe(0);
@@ -50,7 +28,7 @@ describe('Item normalization edge cases', () => {
   });
 
   test('Tabs normalizes tab with value 0 to label "0"', () => {
-    const render = Tabs.setup({ tabs: [{ value: 0 }, { value: false }] }, { slots: {} });
+    const render = runSetup(Tabs, { tabs: [{ value: 0 }, { value: false }] });
     const vnode = render();
 
     expect(vnode.props.tabs.map(t => t.label)).toEqual(['0', 'false']);
