@@ -6,15 +6,20 @@ This directory contains unit tests for the Vuetty TUI library.
 
 ```
 tests/
-├── setup.js                  # Global test configuration
+├── setup.js          # Global test configuration
 ├── helpers/
-│   └── test-utils.js        # Reusable test utilities
-├── core/                    # Tests for core components
-│   ├── node.test.js
-│   └── flexLayout.test.js
-└── components/              # Tests for UI components
-    ├── Box.test.js
-    └── Button.test.js
+│   ├── test-utils.js # Reusable test utilities
+│   └── mount.js      # Mount real apps: Vue, layout, rendering, input
+├── fixtures/         # .vue files compiled by the tests
+├── build/            # SFC compiler and Bun plugin
+├── rollup-plugin/    # Rollup plugin
+├── debug/            # Debug server
+├── infra/            # Caches and their configuration
+├── core/             # Rendering, layout, input, app lifecycle
+├── composables/
+├── effects/
+├── utils/
+└── components/       # UI components
 ```
 
 ## Running Tests
@@ -65,6 +70,31 @@ test('test with helpers', () => {
   const output = renderSomething(node);
   expect(stripAnsi(output)).toBe('plain text');
 });
+```
+
+### Testing a mounted app
+
+```javascript
+import { mountApp, pressKey, screenText, unmountApps } from '../helpers/mount.js';
+
+afterEach(unmountApps);
+
+test('selects an option', async () => {
+  const onChange = mock(() => {});
+  const app = await mountApp(() => h(Checkbox, { options: ['a', 'b'], onChange }));
+  expect(screenText(app)).toContain('[ ] a');
+
+  await pressKey(app, ' ');
+  expect(onChange).toHaveBeenCalledWith(['a']);
+});
+```
+
+### Testing styles
+
+Compare with the chalk style expected, `stripAnsi()` would hide any regression:
+
+```javascript
+expect(renderSpinner({ color: 'blue' })).toBe(chalk.blue('⠋'));
 ```
 
 ## Code Coverage

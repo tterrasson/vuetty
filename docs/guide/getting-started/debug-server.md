@@ -15,6 +15,8 @@ const app = vuetty(MyComponent, {
 });
 ```
 
+`debugServer: true` is a shorthand for `{ enabled: true }`.
+
 ## Configuration Options
 
 The Debug Server supports these options:

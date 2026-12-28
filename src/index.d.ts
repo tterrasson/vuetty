@@ -1,3 +1,4 @@
+import type { Buffer } from "node:buffer";
 import type { Component, DefineComponent, ComputedRef } from "vue";
 
 // ============================================================================
@@ -7,9 +8,11 @@ import type { Component, DefineComponent, ComputedRef } from "vue";
 export interface CacheOptions {
   layout?: {
     textMeasurement?: number;
+    /** @deprecated Has no effect: layout metrics are stored on the nodes */
     metricsPerNode?: number;
   };
   line?: {
+    /** @deprecated Has no effect: widths are cached by layout.textMeasurement */
     width?: number;
     truncateBuckets?: number;
     truncatePerBucket?: number;
@@ -32,6 +35,9 @@ export interface CacheOptions {
     image?: {
       rendered?: number;
     };
+    codeDiff?: {
+      highlight?: number;
+    };
     box?: {
       bufferPool?: number;
     };
@@ -47,6 +53,8 @@ export interface VuettyOptions {
   cache?: CacheOptions;
   maxClickHandlers?: number;
   maxClickRegions?: number;
+  /** Called when a render throws; the app keeps running. Logged to the console by default. */
+  onError?: (error: unknown) => void;
   [key: string]: any;
 }
 
@@ -205,18 +213,98 @@ export interface Theme {
     };
     checkbox?: {
       color?: string;
-      checkedColor?: string;
-      uncheckedColor?: string;
+      borderColor?: string;
+      focusColor?: string;
+      selectedColor?: string;
+      highlightColor?: string;
     };
     radiobox?: {
       color?: string;
+      borderColor?: string;
+      focusColor?: string;
       selectedColor?: string;
-      unselectedColor?: string;
+      highlightColor?: string;
+    };
+    list?: {
+      color?: string;
+      bg?: string | null;
+      highlightColor?: string;
+    };
+    selectInput?: {
+      color?: string;
+      bg?: string | null;
+      focusColor?: string;
+      selectedColor?: string;
+      highlightColor?: string;
+    };
+    table?: {
+      color?: string;
+      bg?: string | null;
+      focusColor?: string;
+      selectedColor?: string;
+      highlightColor?: string;
+      headerColor?: string;
+      stripedColor?: string;
+    };
+    progressBar?: {
+      color?: string;
+      emptyColor?: string;
+      percentageColor?: string;
+    };
+    spinner?: {
+      color?: string;
     };
     tabs?: {
+      color?: string;
       focusColor?: string;
       activeColor?: string;
       highlightColor?: string;
+    };
+    markdown?: {
+      color?: string;
+      bg?: string | null;
+      h1Color?: string;
+      h2Color?: string;
+      h3Color?: string;
+      h4Color?: string;
+      h5Color?: string;
+      h6Color?: string;
+      codeColor?: string;
+      codeBg?: string;
+      linkColor?: string;
+      emphasisColor?: string;
+      strongColor?: string;
+      blockquoteColor?: string;
+      blockquoteBorderColor?: string;
+      listBulletColor?: string;
+      listNumberColor?: string;
+      hrColor?: string;
+      tableHeaderColor?: string;
+      tableBorderColor?: string;
+    };
+    tree?: {
+      focusColor?: string;
+      selectedColor?: string;
+      highlightColor?: string;
+      branchColor?: string;
+      folderColor?: string;
+      fileColor?: string;
+      treeStyle?: string;
+    };
+    virtualList?: {
+      color?: string;
+      bg?: string | null;
+      focusColor?: string;
+    };
+    codeDiff?: {
+      addedColor?: string;
+      removedColor?: string;
+      unchangedColor?: string;
+      addedBg?: string;
+      removedBg?: string;
+      lineNumberColor?: string;
+      codeBg?: string;
+      borderColor?: string;
     };
   };
   [key: string]: any; // Allow custom theme properties
@@ -390,7 +478,7 @@ export interface SelectInputProps extends BoxProps, Pick<StyleProps, 'color' | '
   options?: Array<ListItem | string | number>;
   label?: string;
   height?: number;
-  width?: number;
+  width?: number | string;
   marker?: string;
   highlightMarker?: string;
   disabled?: boolean;
@@ -439,8 +527,8 @@ export interface CheckboxProps extends BoxProps, Pick<StyleProps, 'color' | 'bg'
   options?: Array<ListItem | string | number>;
   label?: string;
   direction?: 'vertical' | 'horizontal';
-  height?: number;
-  width?: number | null;
+  height?: number | string | null;
+  width?: number | string | null;
   itemSpacing?: number;
   disabled?: boolean;
   borderColor?: string;
@@ -455,8 +543,8 @@ export interface RadioboxProps extends BoxProps, Pick<StyleProps, 'color' | 'bg'
   options?: Array<ListItem | string | number>;
   label?: string;
   direction?: 'vertical' | 'horizontal';
-  height?: number;
-  width?: number | null;
+  height?: number | string | null;
+  width?: number | string | null;
   itemSpacing?: number;
   disabled?: boolean;
   borderColor?: string;
@@ -488,7 +576,7 @@ export interface TabItem {
 export interface TabsProps extends BoxProps, Pick<StyleProps, 'color' | 'bg'> {
   modelValue?: string | number | null;
   tabs: Array<TabItem | string | number>;
-  width?: number;
+  width?: number | string;
   disabled?: boolean;
   focusColor?: string;
   activeColor?: string;
@@ -504,7 +592,7 @@ export interface TableProps extends BoxProps, Pick<StyleProps, 'color' | 'bg' | 
   headers?: any[];
   rows?: any[][];
   label?: string;
-  height?: number;
+  height?: number | string | null;
   columnWidths?: number[] | null;
   striped?: boolean;
   showHeader?: boolean;
@@ -531,7 +619,7 @@ export interface SpinnerProps extends BoxProps, Pick<StyleProps, 'color' | 'bold
 export interface ProgressBarProps extends BoxProps, Pick<StyleProps, 'color' | 'bold' | 'italic' | 'underline' | 'dim'> {
   value?: number;
   max?: number;
-  width?: number;
+  width?: number | string | null;
   char?: string;
   emptyChar?: string;
   showPercentage?: boolean;
@@ -682,6 +770,9 @@ export interface RenderContextOptions {
   absX: number;
   absY: number;
   inRow: boolean;
+  width?: number;
+  height?: number;
+  pass?: any;
   renderNodeFn: (node: any, depth: number, options: any) => string;
 }
 
@@ -689,6 +780,10 @@ export interface RenderChildOptions {
   parentAbsX?: number;
   yOffset?: number;
   inRow?: boolean;
+  /** Width imposed to the child */
+  width?: number;
+  /** Height imposed to the child */
+  height?: number;
 }
 
 export class RenderContext {
@@ -697,15 +792,22 @@ export class RenderContext {
   absX: number;
   absY: number;
   inRow: boolean;
+  /** Size imposed by the parent (Row/Col), undefined when it does not impose any */
+  imposedWidth: number | undefined;
+  imposedHeight: number | undefined;
 
   constructor(options: RenderContextOptions);
 
+  /** Props as set by the component: see getSizedProps() for the width to draw */
   get props(): Record<string, any>;
   get text(): string;
   get children(): any[];
   get metrics(): any;
 
+  /** Width to draw the node with, null when unknown */
   getEffectiveWidth(): number | null;
+  /** Copy of the props with the width to draw instead of the width prop */
+  getSizedProps(width?: number | null): Record<string, any>;
   renderChild(child: any, options?: RenderChildOptions): string;
 }
 

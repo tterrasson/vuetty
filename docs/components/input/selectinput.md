@@ -49,7 +49,7 @@ const role = ref('viewer');
 | `options` | `array` | `[]` | List of options |
 | `label` | `string` | `''` | Label displayed above the dropdown |
 | `height` | `number` | `10` | Number of visible options in the dropdown |
-| `width` | `number` | `undefined` | Width of the dropdown in characters |
+| `width` | `number \| string` | `undefined` | Width of the dropdown in characters or percentage, borders included |
 | `disabled` | `boolean` | `false` | Disable the dropdown |
 | `multiple` | `boolean` | `false` | Enable multi-selection mode |
 | `color` | `string` | `-` | Text color ([chalk color names](https://github.com/chalk/chalk?tab=readme-ov-file#styles)) |
