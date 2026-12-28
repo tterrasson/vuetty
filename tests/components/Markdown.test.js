@@ -1025,7 +1025,7 @@ code block
     });
   });
 
-  describe('complete rendering snapshots', () => {
+  describe('complete rendering', () => {
     test('simple paragraph renders correctly', () => {
       const component = Markdown.setup({ content: 'Hello World' });
       const result = component();

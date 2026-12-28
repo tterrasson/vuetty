@@ -1,6 +1,8 @@
 
 import { test, expect, describe, mock, beforeEach } from 'bun:test';
 import { VUETTY_INPUT_MANAGER_KEY } from '../../src/core/vuettyKeys.js';
+import TextInput from '../../src/components/TextInput.js';
+import { runSetup } from '../helpers/test-utils.js';
 
 // Define mocks
 const mockInputManager = {
@@ -11,23 +13,8 @@ const mockInputManager = {
   focus: mock(),
 };
 
-const mockInject = mock((key) => {
-  if (key === VUETTY_INPUT_MANAGER_KEY) return mockInputManager;
-  return null;
-});
-
-// Mock Vue module
-const realVue = await import('vue');
-
-mock.module('vue', () => {
-  return {
-    ...realVue,
-    inject: mockInject
-  };
-});
-
-// Import component AFTER mocking
-const { default: TextInput } = await import('../../src/components/TextInput.js');
+const setup = (props, context) =>
+  runSetup(TextInput, props, context, { [VUETTY_INPUT_MANAGER_KEY]: mockInputManager });
 
 describe('TextInput Interaction', () => {
   beforeEach(() => {
@@ -42,7 +29,7 @@ describe('TextInput Interaction', () => {
     const props = { modelValue: '' };
     const context = { emit: () => {} };
 
-    TextInput.setup(props, context);
+    setup(props, context);
 
     expect(mockInputManager.registerComponent).toHaveBeenCalled();
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
@@ -59,7 +46,7 @@ describe('TextInput Interaction', () => {
         }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     // Type 'A'
@@ -81,7 +68,7 @@ describe('TextInput Interaction', () => {
         }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     handler({ key: 'backspace' });
@@ -97,7 +84,7 @@ describe('TextInput Interaction', () => {
         }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     // Cursor at 3. Left -> 2
@@ -120,7 +107,7 @@ describe('TextInput Interaction', () => {
         }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     handler({ key: 'enter' });
@@ -136,7 +123,7 @@ describe('TextInput Interaction', () => {
         }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     handler({ key: 'enter', shift: true });
@@ -152,7 +139,7 @@ describe('TextInput Interaction', () => {
         }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     handler({ key: 'enter', shift: false });
@@ -168,7 +155,7 @@ describe('TextInput Interaction', () => {
           }
       };
 
-      TextInput.setup(props, context);
+      setup(props, context);
       const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
       handler({ key: 'char', char: 'C' });
@@ -185,7 +172,7 @@ describe('TextInput Interaction', () => {
       }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, _handler, options] = mockInputManager.registerComponent.mock.calls[0];
     const { pasteHandler } = options;
 
@@ -205,7 +192,7 @@ describe('TextInput Interaction', () => {
       }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, _handler, options] = mockInputManager.registerComponent.mock.calls[0];
     const { pasteHandler } = options;
 
@@ -222,7 +209,7 @@ describe('TextInput Interaction', () => {
       }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, _handler, options] = mockInputManager.registerComponent.mock.calls[0];
     const { pasteHandler } = options;
 
@@ -245,7 +232,7 @@ describe('TextInput Interaction', () => {
       }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, handler, options] = mockInputManager.registerComponent.mock.calls[0];
     const { pasteHandler } = options;
 
@@ -266,7 +253,7 @@ describe('TextInput Interaction', () => {
       }
     };
 
-    TextInput.setup(props, context);
+    setup(props, context);
     const [_id, handler, options] = mockInputManager.registerComponent.mock.calls[0];
     const { pasteHandler } = options;
 

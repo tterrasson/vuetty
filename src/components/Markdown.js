@@ -1,5 +1,5 @@
 // src/components/Markdown.js
-import { h, inject } from 'vue';
+import { h } from 'vue';
 import { marked } from 'marked';
 import TextBox from './TextBox.js';
 import Box from './Box.js';
@@ -7,9 +7,10 @@ import Divider from './Divider.js';
 import Newline from './Newline.js';
 import Table from './Table.js';
 import Row from './Row.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { useParentWidth } from '@composables/useParentSize.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
+import { resolveDimension } from '@utils/dimensions.js';
 import { boxProps } from '@core/layoutProps.js';
-import { VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
 import {
   renderInlineTokens,
   flattenInlineTokensToString,
@@ -19,39 +20,20 @@ import {
   renderBlockquote,
   renderParagraphWithStyles
 } from '@utils/markdownRenderer.js';
-import { createCacheKey } from '@utils/hashUtils.js';
-import { getCacheConfig } from '@core/cacheConfig.js';
-
-// Global instance for cleanup access
-let globalTokenCache = null;
-
-/**
- * Clear all Markdown caches - call periodically or on unmount
- */
-export function clearMarkdownCaches() {
-  if (globalTokenCache) {
-    globalTokenCache.clear();
-  }
-}
-
-/**
- * Get cache statistics for Markdown component
- */
-export function getMarkdownCacheStats() {
-  return {
-    tokenCacheSize: globalTokenCache ? globalTokenCache.size : 0,
-    tokenCacheTotalTokens: globalTokenCache ? globalTokenCache.totalTokens : 0
-  };
-}
+import { getCacheConfig } from '@infra/cacheConfig.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 
 /**
  * LRU Cache for parsed markdown tokens (not vnodes)
  * Caching tokens instead of vnodes avoids retaining Vue component references
  */
 class MarkdownTokenCache {
-  constructor(maxSize = 5, maxTotalTokens = 500) {
-    this.maxSize = maxSize;
-    this.maxTotalTokens = maxTotalTokens;
+  /**
+   * @param {Function} getLimits - Return { tokens: max documents, maxTokens: max
+   *   tokens overall }, read on every insertion
+   */
+  constructor(getLimits) {
+    this.getLimits = getLimits;
     this.cache = new Map();
     this.totalTokens = 0;
   }
@@ -88,9 +70,16 @@ class MarkdownTokenCache {
     }
 
     const count = this._countTokens(tokens);
+    const { tokens: maxSize, maxTokens } = this.getLimits();
+    // A non-positive capacity means "no caching"
+    if (!(maxSize > 0) || !(maxTokens > 0)) {
+      this.clear();
+      return;
+    }
+    if (count > maxTokens) return;
 
     // Evict if over token limit
-    while (this.totalTokens + count > this.maxTotalTokens && this.cache.size > 0) {
+    while (this.totalTokens + count > maxTokens && this.cache.size > 0) {
       const firstKey = this.cache.keys().next().value;
       const firstEntry = this.cache.get(firstKey);
       this.totalTokens -= firstEntry.count;
@@ -98,7 +87,7 @@ class MarkdownTokenCache {
     }
 
     // Evict if over size limit
-    while (this.cache.size >= this.maxSize) {
+    while (this.cache.size >= maxSize) {
       const firstKey = this.cache.keys().next().value;
       const firstEntry = this.cache.get(firstKey);
       this.totalTokens -= firstEntry.count;
@@ -119,6 +108,27 @@ class MarkdownTokenCache {
   }
 }
 
+// Shared by all Markdown instances: parsing only depends on the content
+const tokenCache = new MarkdownTokenCache(() => getCacheConfig().components.markdown);
+
+/**
+ * Clear all Markdown caches - call periodically or on unmount
+ */
+export function clearMarkdownCaches() {
+  tokenCache.clear();
+}
+
+/**
+ * Get cache statistics for Markdown component
+ */
+export function getMarkdownCacheStats() {
+  return {
+    tokenCacheSize: tokenCache.size,
+    tokenCacheTotalTokens: tokenCache.totalTokens
+  };
+}
+
+cacheRegistry.register({ name: 'markdownTokens', clear: clearMarkdownCaches, stats: getMarkdownCacheStats });
 
 /**
  * Markdown component - Renders markdown content in terminal
@@ -179,16 +189,8 @@ export default {
 
   setup(props) {
     const components = { TextBox, Box, Divider, Newline, Table, Row };
-    const parentWidthContext = inject(WIDTH_CONTEXT_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
-
-    // Shared token cache with conservative limits (5 entries, 500 total tokens max)
-    const config = getCacheConfig();
-    const tokenCache = new MarkdownTokenCache(
-      config.components.markdown.tokens,
-      config.components.markdown.maxTokens
-    );
-    globalTokenCache = tokenCache;
+    const getParentWidth = useParentWidth();
+    const { themed, themedOrNone } = useComponentTheme('markdown', props);
 
     // Track last rendered state to avoid unnecessary re-parsing
     let lastContent = '';
@@ -199,21 +201,9 @@ export default {
      * Priority: explicit prop > parent context > null
      */
     function getEffectiveWidth() {
-      if (props.width !== null && props.width !== undefined) {
-        return props.width;
-      }
+      const contextWidth = getParentWidth();
 
-      if (parentWidthContext !== null) {
-        const contextWidth = typeof parentWidthContext === 'function'
-          ? parentWidthContext()
-          : parentWidthContext;
-
-        if (contextWidth !== null && contextWidth !== undefined && contextWidth > 0) {
-          return contextWidth;
-        }
-      }
-
-      return null;
+      return resolveDimension(props.width, contextWidth) ?? (contextWidth > 0 ? contextWidth : null);
     }
 
     /**
@@ -327,17 +317,16 @@ export default {
         return [];
       }
 
-      // Use content hash for cache key (width doesn't affect parsing)
-      const cacheKey = createCacheKey(content, null, 10000);
-
-      const cached = tokenCache.get(cacheKey);
+      // Keyed by the content itself: the cache is shared, so a hash collision
+      // would display another instance's document
+      const cached = tokenCache.get(content);
       if (cached) {
         return cached;
       }
 
       try {
         const tokens = marked.lexer(content);
-        tokenCache.set(cacheKey, tokens);
+        tokenCache.set(content, tokens);
         return tokens;
       } catch (error) {
         console.error('Markdown parse error:', error);
@@ -380,30 +369,28 @@ export default {
         cachedTokens = parseToTokens(content);
       }
 
-      const themeMarkdown = theme?.components?.markdown || {};
-
       const effectiveProps = {
         ...props,
-        color: props.color ?? themeMarkdown.color ?? undefined,
-        bg: props.bg ?? themeMarkdown.bg ?? undefined,
-        h1Color: props.h1Color ?? themeMarkdown.h1Color ?? 'cyan',
-        h2Color: props.h2Color ?? themeMarkdown.h2Color ?? 'cyan',
-        h3Color: props.h3Color ?? themeMarkdown.h3Color ?? 'blue',
-        h4Color: props.h4Color ?? themeMarkdown.h4Color ?? 'blue',
-        h5Color: props.h5Color ?? themeMarkdown.h5Color ?? 'blue',
-        h6Color: props.h6Color ?? themeMarkdown.h6Color ?? 'blue',
-        codeColor: props.codeColor ?? themeMarkdown.codeColor ?? 'yellow',
-        codeBg: props.codeBg ?? themeMarkdown.codeBg ?? '#1a1a24',
-        linkColor: props.linkColor ?? themeMarkdown.linkColor ?? 'blue',
-        emphasisColor: props.emphasisColor ?? themeMarkdown.emphasisColor ?? 'white',
-        strongColor: props.strongColor ?? themeMarkdown.strongColor ?? 'white',
-        blockquoteColor: props.blockquoteColor ?? themeMarkdown.blockquoteColor ?? 'gray',
-        blockquoteBorderColor: props.blockquoteBorderColor ?? themeMarkdown.blockquoteBorderColor ?? 'gray',
-        listBulletColor: props.listBulletColor ?? themeMarkdown.listBulletColor ?? 'green',
-        listNumberColor: props.listNumberColor ?? themeMarkdown.listNumberColor ?? 'green',
-        hrColor: props.hrColor ?? themeMarkdown.hrColor ?? 'gray',
-        tableHeaderColor: props.tableHeaderColor ?? themeMarkdown.tableHeaderColor ?? 'cyan',
-        tableBorderColor: props.tableBorderColor ?? themeMarkdown.tableBorderColor ?? 'white'
+        color: themed('color'),
+        bg: themedOrNone('bg'),
+        h1Color: themed('h1Color', 'cyan'),
+        h2Color: themed('h2Color', 'cyan'),
+        h3Color: themed('h3Color', 'blue'),
+        h4Color: themed('h4Color', 'blue'),
+        h5Color: themed('h5Color', 'blue'),
+        h6Color: themed('h6Color', 'blue'),
+        codeColor: themed('codeColor', 'yellow'),
+        codeBg: themed('codeBg', '#1a1a24'),
+        linkColor: themed('linkColor', 'blue'),
+        emphasisColor: themed('emphasisColor', 'white'),
+        strongColor: themed('strongColor', 'white'),
+        blockquoteColor: themed('blockquoteColor', 'gray'),
+        blockquoteBorderColor: themed('blockquoteBorderColor', 'gray'),
+        listBulletColor: themed('listBulletColor', 'green'),
+        listNumberColor: themed('listNumberColor', 'green'),
+        hrColor: themed('hrColor', 'gray'),
+        tableHeaderColor: themed('tableHeaderColor', 'cyan'),
+        tableBorderColor: themed('tableBorderColor', 'white')
       };
 
       // Only use explicit bg or markdown bg, don't fallback to theme.background
@@ -415,7 +402,7 @@ export default {
 
       const boxProps = {
         padding: effectiveProps.padding,
-        width: getEffectiveWidth(),
+        width: getEffectiveWidth() ?? props.width ?? null,
         color: effectiveProps.color,
         bg: effectiveBg,
         bold: effectiveProps.bold,

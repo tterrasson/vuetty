@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderTextInput } from '../../src/components/TextInput.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -86,7 +87,7 @@ describe('TextInput component', () => {
       expect(content.startsWith('Hi')).toBe(true);
     });
 
-    test('renders placeholder when text is empty and not focused', () => {
+    test('renders placeholder, dim, when text is empty and not focused', () => {
       const result = renderTextInput({
         text: '',
         cursor: 0,
@@ -94,9 +95,8 @@ describe('TextInput component', () => {
         width: 20,
         isFocused: false
       });
-      const stripped = stripAnsi(result);
 
-      expect(stripped).toContain('Enter text...');
+      expect(result).toContain(chalk.dim('Enter text...'.padEnd(20)));
     });
 
     test('renders placeholder with cursor when focused and empty', () => {
@@ -107,9 +107,8 @@ describe('TextInput component', () => {
         width: 20,
         isFocused: true
       });
-      const stripped = stripAnsi(result);
 
-      expect(stripped).toContain('Type here');
+      expect(result).toContain(chalk.cyan.inverse('T') + chalk.dim('ype here'.padEnd(19)));
     });
 
     test('does not show placeholder when text is present', () => {
@@ -128,25 +127,10 @@ describe('TextInput component', () => {
 
   describe('cursor rendering', () => {
     test('cursor is visible when focused', () => {
-      const result = renderTextInput({
-        text: 'Hello',
-        cursor: 2,
-        width: 20,
-        isFocused: true,
-        focusColor: 'cyan'
-      });
+      const props = { text: 'Hello', cursor: 2, width: 20, focusColor: 'magenta' };
 
-      // When focused, cursor should be rendered with inverse colors
-      // We can't easily check ANSI codes, but output should differ from unfocused
-      const unfocusedResult = renderTextInput({
-        text: 'Hello',
-        cursor: 2,
-        width: 20,
-        isFocused: false
-      });
-
-      expect(result).not.toBe(unfocusedResult);
-      expect(result.length).toBeGreaterThan(unfocusedResult.length); // ANSI codes add length
+      expect(renderTextInput({ ...props, isFocused: true })).toContain('He' + chalk.magenta.inverse('l') + 'lo');
+      expect(renderTextInput({ ...props, isFocused: false })).not.toContain('\x1b[7m');
     });
 
     test('cursor at start of text', () => {
@@ -194,10 +178,9 @@ describe('TextInput component', () => {
         isFocused: true,
         disabled: true
       });
-      const stripped = stripAnsi(result);
 
-      // Cursor should not be rendered when disabled
-      expect(stripped).toContain('Hello');
+      expect(result).toContain('Hello');
+      expect(result).not.toContain('\x1b[7m');
     });
   });
 
@@ -566,7 +549,7 @@ describe('TextInput component', () => {
     });
   });
 
-  describe('complete rendering snapshots', () => {
+  describe('complete rendering', () => {
     test('complete rendering of basic input', () => {
       const result = renderTextInput({
         text: 'Hello',

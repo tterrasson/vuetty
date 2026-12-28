@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderTable } from '../../src/components/Table.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -34,23 +35,19 @@ describe('Table component', () => {
     });
 
     test('renders header row with proper styling', () => {
-      const result = renderTable({
+      const [, headerLine] = renderTable({
         headers,
         rows,
         highlightedIndex: 0,
         isFocused: false,
-        showHeader: true,
+        headerColor: 'magenta',
         height: 10
-      });
-      const stripped = stripAnsi(result);
-      const lines = stripped.split('\n');
+      }).split('\n');
 
-      // Header row should be second line (after top border)
-      const headerLine = lines[1];
-      expect(headerLine).toContain('Name');
-      expect(headerLine).toContain('Age');
-      expect(headerLine).toContain('City');
-      expect(headerLine).toMatch(/^│.*│.*│.*│$/);
+      expect(stripAnsi(headerLine)).toBe('│ Name    │ Age │ City     │');
+      for (const cell of [' Name    ', ' Age ', ' City     ']) {
+        expect(headerLine).toContain(chalk.magenta.bold(cell));
+      }
     });
 
     test('renders divider row after header', () => {
@@ -280,53 +277,27 @@ describe('Table component', () => {
     });
 
     test('selected row has different styling than highlighted', () => {
-      const onlyHighlighted = renderTable({
-        headers,
-        rows,
-        highlightedIndex: 0,
-        selectedIndex: -1,
-        isFocused: true,
-        height: 10
-      });
-
-      const bothHighlightedAndSelected = renderTable({
+      const nameCell = (props) => renderTable({
         headers,
         rows,
         highlightedIndex: 0,
         selectedIndex: 0,
-        isFocused: true,
-        height: 10
-      });
+        selectedColor: 'green',
+        highlightColor: 'magenta',
+        height: 10,
+        ...props
+      }).split('\n')[3];
 
-      // When the same row is both highlighted and selected, it might render differently
-      // At minimum, both should render successfully
-      expect(onlyHighlighted).toBeTruthy();
-      expect(bothHighlightedAndSelected).toBeTruthy();
-      expect(stripAnsi(onlyHighlighted)).toContain('Alice');
-      expect(stripAnsi(bothHighlightedAndSelected)).toContain('Alice');
+      expect(nameCell({ isFocused: false })).toContain(chalk.green.bold(' Alice   '));
+      // The highlight wins over the selection
+      expect(nameCell({ isFocused: true })).toContain(chalk.magenta.bold.inverse(' Alice   '));
     });
 
     test('no highlight visible when disabled', () => {
-      const enabled = renderTable({
-        headers,
-        rows,
-        highlightedIndex: 1,
-        isFocused: true,
-        disabled: false,
-        height: 10
-      });
+      const props = { headers, rows, highlightedIndex: 1, isFocused: true, height: 10 };
 
-      const disabled = renderTable({
-        headers,
-        rows,
-        highlightedIndex: 1,
-        isFocused: true,
-        disabled: true,
-        height: 10
-      });
-
-      // Disabled should not have highlight styling
-      expect(disabled).not.toBe(enabled);
+      expect(renderTable({ ...props, disabled: false })).toContain('\x1b[7m');
+      expect(renderTable({ ...props, disabled: true })).not.toContain('\x1b[7m');
     });
   });
 
@@ -855,7 +826,7 @@ describe('Table component', () => {
     });
   });
 
-  describe('complete rendering snapshots', () => {
+  describe('complete rendering', () => {
     test('complete rendering of basic table', () => {
       const result = renderTable({
         headers: ['A', 'B'],

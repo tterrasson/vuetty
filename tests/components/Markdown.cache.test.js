@@ -38,4 +38,23 @@ describe('Markdown Component Caching', () => {
 
     expect(getMarkdownCacheStats().tokenCacheSize).toBe(0);
   });
+
+  test('stats and clear cover every instance', () => {
+    Markdown.setup({ content: 'First' })();
+    Markdown.setup({ content: 'Second' })();
+
+    expect(getMarkdownCacheStats().tokenCacheSize).toBe(2);
+
+    clearMarkdownCaches();
+
+    expect(getMarkdownCacheStats()).toEqual({ tokenCacheSize: 0, tokenCacheTotalTokens: 0 });
+  });
+
+  test('long documents sharing a prefix do not collide', () => {
+    const prefix = 'a'.repeat(20000);
+    Markdown.setup({ content: `${prefix} one` })();
+    Markdown.setup({ content: `${prefix} two` })();
+
+    expect(getMarkdownCacheStats().tokenCacheSize).toBe(2);
+  });
 });

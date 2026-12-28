@@ -1,14 +1,16 @@
 // src/components/BigText.js
 import { h } from 'vue';
+import chalk from 'chalk';
 import figlet from 'figlet';
-import { applyStyles, padLineToWidth, getTerminalWidth } from '@utils/renderUtils.js';
-import { LRUCache } from '@utils/lruCache.js';
+import { applyStyles, padLineToWidth, measureText } from '@utils/renderUtils.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 import { readFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 import { renderChildrenCached } from '@core/memoization.js';
-import { getCacheConfig } from '@core/cacheConfig.js';
+import { getCacheConfig } from '@infra/cacheConfig.js';
 
 // Preload fonts at module initialization to avoid runtime file access
 function preloadFont(fontName) {
@@ -65,10 +67,10 @@ function getFinalCacheSize() {
 
 // Two-tier cache system for BigText rendering
 // Tier 1: Cache figlet ASCII art output (before alignment/styling)
-const figletCache = new LRUCache(getFigletCacheSize());
+const figletCache = new LRUCache(getFigletCacheSize);
 
 // Tier 2: Cache final rendered output (after alignment and styling)
-const finalOutputCache = new LRUCache(getFinalCacheSize());
+const finalOutputCache = new LRUCache(getFinalCacheSize);
 
 /**
  * Generate cache key for figlet output
@@ -82,17 +84,7 @@ function getFigletCacheKey(content, font, horizontalLayout) {
  */
 function getFinalCacheKey(content, props) {
   const { font = 'Standard', horizontalLayout = 'default', align = 'left' } = props || {};
-
-  const styleFlags = [
-    props?.color || '',
-    props?.bg || '',
-    props?.bold ? 'B' : '',
-    props?.italic ? 'I' : '',
-    props?.underline ? 'U' : '',
-    props?.dim ? 'D' : ''
-  ].join('');
-
-  return `${content}|${font}|${horizontalLayout}|${align}|${styleFlags}`;
+  return `${chalk.level}|${content}|${font}|${horizontalLayout}|${align}|${props?.color || ''}|${props?.bg || ''}|${props?.bold ? 1 : 0}${props?.italic ? 1 : 0}${props?.underline ? 1 : 0}${props?.dim ? 1 : 0}`;
 }
 
 /**
@@ -195,7 +187,7 @@ export function renderBigText(content, props) {
   // Handle alignment (may use cached figlet output)
   if (align !== 'left') {
     const lines = asciiArt.split('\n');
-    const maxWidth = Math.max(...lines.map(line => getTerminalWidth(line)));
+    const maxWidth = lines.reduce((max, line) => Math.max(max, measureText(line)), 0);
     const alignedLines = lines.map(line =>
       padLineToWidth(line, maxWidth, align)
     );
@@ -252,3 +244,5 @@ class BigTextRenderHandler extends RenderHandler {
 }
 
 renderHandlerRegistry.register('bigtext', new BigTextRenderHandler());
+
+cacheRegistry.register({ name: 'bigText', clear: clearBigTextCache, stats: getBigTextCacheStats });

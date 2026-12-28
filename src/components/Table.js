@@ -1,26 +1,17 @@
 // src/components/Table.js
-import { h, ref, inject, onUnmounted, watch, computed } from 'vue';
-import {
-  VUETTY_INPUT_MANAGER_KEY,
-  VUETTY_VIEWPORT_STATE_KEY,
-  VUETTY_INSTANCE_KEY, VUETTY_THEME_KEY
-} from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
-import {
-  KEY_UP,
-  KEY_DOWN,
-  KEY_ENTER,
-  KEY_HOME,
-  KEY_END,
-  KEY_PAGEUP,
-  KEY_PAGEDOWN
-} from '@utils/keyParser.js';
+import { h, inject, computed } from 'vue';
+import { VUETTY_VIEWPORT_STATE_KEY } from '@core/vuettyKeys.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
+import { useNavigableList } from '@composables/useNavigableList.js';
 import chalk from 'chalk';
-import { getTerminalWidth, applyStyles } from '@utils/renderUtils.js';
-import { getChalkColor } from '@utils/colorUtils.js';
+import { measureText, applyStyles, getSpaces } from '@utils/renderUtils.js';
+import { renderTableRule, formatTableCell } from '@utils/tableUtils.js';
+import { getChalkColor, getChalkColorChain, getChalkBgChain } from '@utils/colorUtils.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 import { resolveHintText, renderNoDataBox, formatScrollIndicator } from './renderHelpers.js';
+
+const DEFAULT_HEIGHT = 10;
 
 let tableIdCounter = 0;
 
@@ -50,10 +41,6 @@ export default {
     label: {
       type: String,
       default: ''
-    },
-    height: {
-      type: Number,
-      default: 10
     },
     columnWidths: {
       type: Array,
@@ -110,263 +97,56 @@ export default {
   emits: ['update:modelValue', 'change', 'focus', 'blur', 'select'],
 
   setup(props, { emit }) {
-    const inputManager = inject(VUETTY_INPUT_MANAGER_KEY);
-    const vuettyInstance = inject(VUETTY_INSTANCE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
+    const { themed, themedOrNone } = useComponentTheme('table', props);
 
     // Inject viewport state to trigger re-renders on resize
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
 
-    // Inject width context from parent (Box, etc.)
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
-
     // Generate unique component ID
     const componentId = `table-${++tableIdCounter}`;
 
-    // Internal state
-    const highlightedIndex = ref(0);
-    const scrollOffset = ref(0);
+    // Rows are identified by their index
+    const items = computed(() => (props.rows || []).map((_row, index) => ({ value: index })));
 
-    // Computed: Find selected index based on modelValue
-    const selectedIndex = computed(() => {
-      if (props.modelValue === null || props.modelValue === undefined) {
-        return -1;
-      }
-      return props.modelValue;
-    });
-
-    // Computed: Check if this component is focused (this updates reactively)
-    const isFocused = computed(() => {
-      return inputManager && inputManager.isFocused(componentId);
-    });
-
-    // Watch focus state for events
-    watch(isFocused, (newVal, oldVal) => {
-      if (newVal && !oldVal) {
-        emit('focus');
-      } else if (!newVal && oldVal) {
-        emit('blur');
-      }
-    });
-
-    // Watch rows changes to reset highlight if needed
-    watch(() => props.rows, () => {
-      if (
-        highlightedIndex.value >= props.rows.length ||
-        highlightedIndex.value < 0
-      ) {
-        highlightedIndex.value = Math.max(0, props.rows.length - 1);
-      }
-      updateScrollOffset();
-    });
-
-    /**
-     * Update scroll offset to keep highlighted row visible
-     */
-    function updateScrollOffset() {
-      const maxScrollOffset = Math.max(0, props.rows.length - props.height);
-      if (highlightedIndex.value < scrollOffset.value) {
-        scrollOffset.value = highlightedIndex.value;
-      } else if (highlightedIndex.value >= scrollOffset.value + props.height) {
-        scrollOffset.value = highlightedIndex.value - props.height + 1;
-      }
-      if (scrollOffset.value > maxScrollOffset) {
-        scrollOffset.value = maxScrollOffset;
-      }
-    }
-
-    /**
-     * Move highlight up
-     */
-    function moveUp() {
-      if (highlightedIndex.value > 0) {
-        highlightedIndex.value--;
-        updateScrollOffset();
-      }
-    }
-
-    /**
-     * Move highlight down
-     */
-    function moveDown() {
-      if (highlightedIndex.value < props.rows.length - 1) {
-        highlightedIndex.value++;
-        updateScrollOffset();
-      }
-    }
-
-    /**
-     * Jump to first row
-     */
-    function jumpToFirst() {
-      highlightedIndex.value = 0;
-      updateScrollOffset();
-    }
-
-    /**
-     * Jump to last row
-     */
-    function jumpToLast() {
-      // Guard against empty rows: Math.max(0, ...) keeps the highlight valid
-      highlightedIndex.value = Math.max(0, props.rows.length - 1);
-      updateScrollOffset();
-    }
-
-    /**
-     * Select the highlighted row
-     */
-    function selectHighlighted() {
-      if (props.rows.length === 0) {
-        return;
-      }
-
-      emit('update:modelValue', highlightedIndex.value);
-      emit('change', highlightedIndex.value);
-      emit('select', {
-        index: highlightedIndex.value,
-        row: props.rows[highlightedIndex.value]
-      });
-    }
-
-    /**
-     * Key handler
-     */
-    function handleKey(parsedKey) {
-      if (props.disabled) return;
-
-      // Navigation
-      if (parsedKey.key === KEY_UP) {
-        moveUp();
-        return;
-      }
-
-      if (parsedKey.key === KEY_DOWN) {
-        moveDown();
-        return;
-      }
-
-      if (parsedKey.key === KEY_HOME) {
-        jumpToFirst();
-        return;
-      }
-
-      if (parsedKey.key === KEY_END) {
-        jumpToLast();
-        return;
-      }
-
-      if (parsedKey.key === KEY_PAGEUP) {
-        // Move up by height
-        for (let i = 0; i < props.height; i++) {
-          moveUp();
-        }
-        return;
-      }
-
-      if (parsedKey.key === KEY_PAGEDOWN) {
-        // Move down by height
-        for (let i = 0; i < props.height; i++) {
-          moveDown();
-        }
-        return;
-      }
-
-      // Selection
-      if (parsedKey.key === KEY_ENTER || parsedKey.char === ' ') {
-        selectHighlighted();
-        return;
-      }
-    }
-
-    /**
-     * Mouse click handler
-     */
-    function handleClick(mouseEvent) {
-      if (props.disabled) return;
-
-      // Focus the table when clicked
-      inputManager.focus(componentId);
-    }
-
-    // Register component immediately (before first render)
-    if (inputManager) {
-      inputManager.registerComponent(componentId, handleKey, {
-        disabled: props.disabled
-      });
-    }
-
-    // Register click handler
-    if (vuettyInstance) {
-      vuettyInstance.registerClickHandler(componentId, handleClick);
-    }
-
-    // Initialize: If there's a modelValue, highlight it
-    if (selectedIndex.value >= 0 && selectedIndex.value < props.rows.length) {
-      highlightedIndex.value = selectedIndex.value;
-      updateScrollOffset();
-    } else if (props.rows.length > 0) {
-      // Otherwise, highlight first row
-      jumpToFirst();
-    }
-
-    // Lifecycle
-    onUnmounted(() => {
-      if (inputManager) {
-        inputManager.unregisterComponent(componentId);
-      }
-      if (vuettyInstance) {
-        vuettyInstance.unregisterClickHandler(componentId);
-      }
-    });
-
-    // Watch disabled prop
-    watch(() => props.disabled, (newVal) => {
-      if (inputManager) {
-        inputManager.setComponentDisabled(componentId, newVal);
-      }
+    const navigation = useNavigableList({
+      items,
+      height: computed(() => props.height ?? DEFAULT_HEIGHT),
+      modelValue: computed(() => props.modelValue),
+      emit,
+      componentId,
+      disabled: computed(() => props.disabled),
+      highlightSelected: 'initial',
+      typeToJump: false,
+      onSelect: (_item, index) => emit('select', { index, row: props.rows[index] })
     });
 
     // Render
     return () => {
-      // Resolve width context (call function if it's a function for reactive width)
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
-
-      // Resolve colors from theme
-      const effectiveFocusColor = props.focusColor || theme?.components?.table?.focusColor || 'cyan';
-      const effectiveSelectedColor = props.selectedColor || theme?.components?.table?.selectedColor || 'green';
-      const effectiveHighlightColor = props.highlightColor || theme?.components?.table?.highlightColor || 'yellow';
-      const effectiveHeaderColor = props.headerColor || theme?.components?.table?.headerColor || 'white';
-      const effectiveStripedColor = props.stripedColor || theme?.components?.table?.stripedColor || 'black';
-      const effectiveColor = props.color || theme?.components?.table?.color;
-      const effectiveBg = props.bg !== undefined ? props.bg : theme?.components?.table?.bg;
-
       // Access props.rows and props.headers to create reactive dependencies
       // This ensures Vue re-renders when these arrays change
       const rows = props.rows;
       const headers = props.headers;
 
-      // Pass injected width and viewport version through props
+      // Pass the viewport version through props
       // The viewport version creates a reactive dependency - when it changes, Vue re-renders
       return h('table', {
         ...props,
+        height: props.height ?? DEFAULT_HEIGHT,
         rows: Array.isArray(rows) ? [...rows] : rows,
         headers: Array.isArray(headers) ? [...headers] : headers,
-        highlightedIndex: highlightedIndex.value,
-        selectedIndex: selectedIndex.value,
-        scrollOffset: scrollOffset.value,
-        isFocused: isFocused.value,
-        focusColor: effectiveFocusColor,
-        selectedColor: effectiveSelectedColor,
-        highlightColor: effectiveHighlightColor,
-        headerColor: effectiveHeaderColor,
-        stripedColor: effectiveStripedColor,
-        color: effectiveColor,
-        bg: effectiveBg,
+        highlightedIndex: navigation.highlightedIndex.value,
+        selectedIndex: navigation.selectedIndex.value,
+        scrollOffset: navigation.scrollOffset.value,
+        isFocused: navigation.isFocused.value,
+        focusColor: themed('focusColor', 'cyan'),
+        selectedColor: themed('selectedColor', 'green'),
+        highlightColor: themed('highlightColor', 'yellow'),
+        headerColor: themed('headerColor', 'white'),
+        stripedColor: themed('stripedColor', 'black'),
+        color: themed('color'),
+        bg: themedOrNone('bg'),
         _componentId: componentId,
         _clickable: true,
-        _injectedWidth: injectedWidth,
         _viewportVersion: viewportState ? viewportState.version : 0
       });
     };
@@ -382,20 +162,20 @@ function calculateColumnWidths(headers, rows, manualWidths) {
     return manualWidths.map(w => Math.max(0, w));
   }
 
-  const numCols = Math.max(headers.length, ...rows.map(r => r.length));
+  const numCols = rows.reduce((max, row) => Math.max(max, row.length), headers.length);
   const widths = Array.from({ length: numCols }, () => 0);
 
   // Check header widths
   for (let i = 0; i < headers.length; i++) {
     const headerText = String(headers[i] || '');
-    widths[i] = Math.max(widths[i], getTerminalWidth(headerText));
+    widths[i] = Math.max(widths[i], measureText(headerText));
   }
 
   // Check all row widths
   for (const row of rows) {
     for (let i = 0; i < row.length; i++) {
       const cellText = String(row[i] || '');
-      widths[i] = Math.max(widths[i], getTerminalWidth(cellText));
+      widths[i] = Math.max(widths[i], measureText(cellText));
     }
   }
 
@@ -404,125 +184,29 @@ function calculateColumnWidths(headers, rows, manualWidths) {
 }
 
 /**
- * Helper function
+ * Draw one line of cells
  */
-function renderTopBorder(colWidths, borderStyle) {
-  let border = '┌';
-  for (let i = 0; i < colWidths.length; i++) {
-    border += '─'.repeat(colWidths[i]);
-    if (i < colWidths.length - 1) {
-      border += '┬';
-    }
-  }
-  border += '┐';
-  return borderStyle(border) + '\n';
-}
-
-/**
- * Helper function
- */
-function renderBottomBorder(colWidths, borderStyle) {
-  let border = '└';
-  for (let i = 0; i < colWidths.length; i++) {
-    border += '─'.repeat(colWidths[i]);
-    if (i < colWidths.length - 1) {
-      border += '┴';
-    }
-  }
-  border += '┘';
-  return borderStyle(border) + '\n';
-}
-
-/**
- * Helper function
- */
-function renderDividerRow(colWidths, borderStyle) {
-  let border = '├';
-  for (let i = 0; i < colWidths.length; i++) {
-    border += '─'.repeat(colWidths[i]);
-    if (i < colWidths.length - 1) {
-      border += '┼';
-    }
-  }
-  border += '┤';
-  return borderStyle(border) + '\n';
-}
-
-/**
- * Helper function
- */
-function renderHeaderRow(headers, colWidths, borderStyle, headerColor) {
-  let line = borderStyle('│');
+function renderRow(values, colWidths, borderStyle, cellStyle) {
+  const separator = borderStyle('│');
+  let line = separator;
 
   for (let i = 0; i < colWidths.length; i++) {
-    const header = String(headers[i] || '');
-    const width = Math.max(0, colWidths[i] - 2); // Subtract padding
-
-    // Truncate if too long
-    let cellText = header;
-    if (getTerminalWidth(header) > width) {
-      cellText = width > 0 ? header.substring(0, width - 1) + '…' : '';
-    }
-
-    // Pad to width
-    const visualWidth = getTerminalWidth(cellText);
-    const padding = Math.max(0, width - visualWidth);
-    cellText = ' ' + cellText + ' '.repeat(padding + 1);
-
-    // Apply header styling
-    const headerStyle = headerColor ? getChalkColor(headerColor).bold : chalk.bold;
-    const styledCell = headerStyle(cellText);
-    line += styledCell + borderStyle('│');
+    line += cellStyle(formatTableCell(values[i], colWidths[i])) + separator;
   }
 
   return line + '\n';
 }
 
+const identity = (text) => text;
+
 /**
- * Helper function
+ * Resolve the style of the cells of a data row
  */
-function renderDataRow(row, colWidths, borderStyle, isHighlighted, isSelected, isStriped, styleOptions) {
-  const { highlightColor, selectedColor, isFocused, disabled } = styleOptions;
-
-  let line = borderStyle('│');
-
-  for (let i = 0; i < colWidths.length; i++) {
-    const cellData = String(row[i] || '');
-    const width = Math.max(0, colWidths[i] - 2); // Subtract padding
-
-    // Truncate if too long
-    let cellText = cellData;
-    if (getTerminalWidth(cellData) > width) {
-      cellText = width > 0 ? cellData.substring(0, width - 1) + '…' : '';
-    }
-
-    // Pad to width
-    const visualWidth = getTerminalWidth(cellText);
-    const padding = Math.max(0, width - visualWidth);
-    cellText = ' ' + cellText + ' '.repeat(padding + 1);
-
-    // Apply row styling
-    let styledCell = cellText;
-
-    if (isHighlighted && isFocused && !disabled) {
-      // Highlighted row (inverted)
-      const highlightStyle = highlightColor
-        ? getChalkColor(highlightColor).bold.inverse
-        : chalk.bold.inverse;
-      styledCell = highlightStyle(cellText);
-    } else if (isSelected) {
-      // Selected row (bold green)
-      const selectedStyle = selectedColor ? getChalkColor(selectedColor).bold : chalk.bold;
-      styledCell = selectedStyle(cellText);
-    } else if (isStriped) {
-      // Striped row (dim background)
-      styledCell = chalk.bgBlack(cellText);
-    }
-
-    line += styledCell + borderStyle('│');
-  }
-
-  return line + '\n';
+function getRowStyle({ isHighlighted, isSelected, isStriped }, { highlightColor, selectedColor, stripedStyle }) {
+  if (isHighlighted) return (highlightColor ? getChalkColor(highlightColor) : chalk).bold.inverse;
+  if (isSelected) return (selectedColor ? getChalkColor(selectedColor) : chalk).bold;
+  if (isStriped) return stripedStyle;
+  return identity;
 }
 
 /**
@@ -532,20 +216,25 @@ function renderEmptyRow(colWidths, borderStyle) {
   let line = borderStyle('│');
 
   for (let i = 0; i < colWidths.length; i++) {
-    line += ' '.repeat(colWidths[i]) + borderStyle('│');
+    line += getSpaces(colWidths[i]) + borderStyle('│');
   }
 
   return line + '\n';
 }
 
 /**
+ * Resolve the border style (bold when active); unknown colors leave it unstyled
+ */
+function getBorderStyle(isActive, focusColor, color) {
+  const style = getChalkColorChain(isActive ? focusColor : color) || chalk;
+  return isActive ? style.bold : style;
+}
+
+/**
  * Helper function
  */
 function renderEmptyTable(isFocused, focusColor, props) {
-  const borderColor = isFocused ? focusColor : props.color;
-  const borderStyle = isFocused
-    ? (chalk[borderColor] || chalk).bold
-    : (borderColor ? chalk[borderColor] || chalk : chalk);
+  const borderStyle = getBorderStyle(isFocused, focusColor, props.color);
 
   return renderNoDataBox(borderStyle, 'No data');
 }
@@ -558,7 +247,7 @@ export function renderTable(props) {
     headers = [],
     rows = [],
     label = '',
-    height = 10,
+    height = DEFAULT_HEIGHT,
     highlightedIndex = 0,
     selectedIndex = -1,
     scrollOffset = 0,
@@ -592,41 +281,40 @@ export function renderTable(props) {
   const colWidths = calculateColumnWidths(headers, rows, columnWidths);
 
   // Determine border style (bold when focused)
-  const borderColor = isFocused && !disabled ? focusColor : props.color;
-  const borderStyle = isFocused && !disabled
-    ? (chalk[borderColor] || chalk).bold
-    : (borderColor ? chalk[borderColor] || chalk : chalk);
+  const borderStyle = getBorderStyle(isFocused && !disabled, focusColor, props.color);
+  const rowColors = {
+    highlightColor,
+    selectedColor,
+    stripedStyle: getChalkBgChain(stripedColor) || chalk.bgBlack
+  };
 
   // Render top border
-  output += renderTopBorder(colWidths, borderStyle);
+  output += borderStyle(renderTableRule(colWidths, 'top')) + '\n';
 
   // Render header row
   if (showHeader && headers.length > 0) {
-    output += renderHeaderRow(headers, colWidths, borderStyle, headerColor);
-    output += renderDividerRow(colWidths, borderStyle);
+    const headerStyle = headerColor ? getChalkColor(headerColor).bold : chalk.bold;
+    output += renderRow(headers, colWidths, borderStyle, headerStyle);
+    output += borderStyle(renderTableRule(colWidths, 'middle')) + '\n';
   }
 
-  // Render data rows (with scrolling)
-  const visibleRows = rows.slice(scrollOffset, scrollOffset + height);
+  const visibleHeight = height ?? DEFAULT_HEIGHT;
 
-  for (let i = 0; i < height; i++) {
+  // Render data rows (with scrolling)
+  const visibleRows = rows.slice(scrollOffset, scrollOffset + visibleHeight);
+
+  for (let i = 0; i < visibleHeight; i++) {
     const globalIndex = scrollOffset + i;
     const row = visibleRows[i];
 
     if (row) {
-      const isHighlighted = isFocused && globalIndex === highlightedIndex;
-      const isSelected = globalIndex === selectedIndex;
-      const isStriped = striped && globalIndex % 2 === 1;
+      const rowStyle = getRowStyle({
+        isHighlighted: isFocused && !disabled && globalIndex === highlightedIndex,
+        isSelected: globalIndex === selectedIndex,
+        isStriped: striped && globalIndex % 2 === 1
+      }, rowColors);
 
-      output += renderDataRow(
-        row,
-        colWidths,
-        borderStyle,
-        isHighlighted,
-        isSelected,
-        isStriped,
-        { highlightColor, selectedColor, stripedColor, isFocused, disabled }
-      );
+      output += renderRow(row, colWidths, borderStyle, rowStyle);
     } else {
       // Empty row placeholder
       output += renderEmptyRow(colWidths, borderStyle);
@@ -634,7 +322,7 @@ export function renderTable(props) {
   }
 
   // Render bottom border
-  output += renderBottomBorder(colWidths, borderStyle);
+  output += borderStyle(renderTableRule(colWidths, 'bottom')) + '\n';
 
   // Helper text
   if (isFocused && !disabled) {
@@ -649,8 +337,8 @@ export function renderTable(props) {
   }
 
   // Scroll indicator
-  if (rows.length > height) {
-    output += chalk.dim(formatScrollIndicator(scrollOffset, height, rows.length, 'rows')) + '\n';
+  if (rows.length > visibleHeight) {
+    output += chalk.dim(formatScrollIndicator(scrollOffset, visibleHeight, rows.length, 'rows')) + '\n';
   }
 
   return output;

@@ -4,6 +4,9 @@ import chalk from 'chalk';
 import tinygradient from 'tinygradient';
 import { boxProps } from '@core/layoutProps.js';
 import { stripAnsi } from '@utils/renderUtils.js';
+import { getRgbStyle } from '@utils/colorUtils.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 import { renderChildrenCached } from '@core/memoization.js';
 
@@ -55,37 +58,79 @@ export const GRADIENT_PRESETS = [
 ];
 
 // Cache gradient instances (they're expensive to create)
-const gradientCache = new Map();
+const gradientCache = new LRUCache(50);
+cacheRegistry.register({ name: 'gradient', clear: () => gradientCache.clear(), stats: () => ({ size: gradientCache.size, maxSize: gradientCache.maxSize }) });
+
+// Color ramps kept per gradient, one for each text length
+const MAX_RAMPS = 10;
 
 function createGradient(colors, options = {}) {
   const colorGradient = tinygradient(colors);
   const interpolation = options.interpolation?.toLowerCase() || 'rgb';
   const hsvSpin = options.hsvSpin?.toLowerCase() || false;
 
-  const getColors = (count) => interpolation === 'hsv'
-    ? colorGradient.hsv(count, hsvSpin)
-    : colorGradient.rgb(count);
+  const rampCache = new LRUCache(MAX_RAMPS);
+
+  // Escape codes of each step of the gradient
+  const getRamp = (count) => {
+    const key = `${chalk.level}:${count}`;
+    let ramp = rampCache.get(key);
+    if (ramp === null) {
+      const colors = interpolation === 'hsv'
+        ? colorGradient.hsv(count, hsvSpin)
+        : colorGradient.rgb(count);
+      ramp = colors.map(color => {
+        const { r, g, b } = color.toRgb();
+        return getRgbStyle(r, g, b);
+      });
+      rampCache.set(key, ramp);
+    }
+    return ramp;
+  };
 
   const apply = (text) => {
-    const count = Math.max(text.replace(/\s/g, '').length, colorGradient.stops.length);
-    const generatedColors = getColors(count);
+    let nonSpaceCount = 0;
+    for (const character of text) {
+      if (!/\s/.test(character)) nonSpaceCount++;
+    }
+    const count = Math.max(nonSpaceCount, colorGradient.stops.length);
+    const ramp = getRamp(count);
 
-    return [...text].map((character) => character.match(/\s/)
-      ? character
-      : chalk.hex(generatedColors.shift()?.toHex() || '#000')(character)
-    ).join('');
+    let output = '';
+    let index = 0;
+    for (const character of text) {
+      if (/\s/.test(character)) {
+        output += character;
+      } else {
+        const { open, close } = ramp[index++];
+        output += open + character + close;
+      }
+    }
+    return output;
   };
 
   apply.multiline = (text) => {
     const lines = text.split('\n');
-    const count = Math.max(...lines.map(line => line.length), colorGradient.stops.length);
-    const generatedColors = getColors(count);
+    let count = colorGradient.stops.length;
+    for (const line of lines) {
+      let lineLen = 0;
+      for (const _ of line) lineLen++;
+      if (lineLen > count) count = lineLen;
+    }
+    const ramp = getRamp(count);
 
     return lines.map(line => {
-      const lineColors = [...generatedColors];
-      return [...line].map(character =>
-        chalk.hex(lineColors.shift()?.toHex() || '#000')(character)
-      ).join('');
+      let output = '';
+      let index = 0;
+      for (const character of line) {
+        const { open, close } = ramp[index++];
+        if (character === ' ' || character === '\t') {
+          output += character;
+        } else {
+          output += open + character + close;
+        }
+      }
+      return output;
     }).join('\n');
   };
 
@@ -96,15 +141,16 @@ function createGradient(colors, options = {}) {
  * Get or create a gradient instance
  */
 function getGradientInstance(name, colors, interpolation) {
+  const hasColors = Array.isArray(colors) && colors.length > 0;
   // Build cache key
-  const key = colors
+  const key = hasColors
     ? `custom:${colors.join(',')}:${interpolation}`
     : `preset:${name}:${interpolation}`;
 
   let instance = gradientCache.get(key);
   if (instance) return instance;
 
-  if (colors && Array.isArray(colors) && colors.length > 0) {
+  if (hasColors) {
     instance = createGradient(colors, { interpolation });
   } else if (name && PRESET_GRADIENTS[name]) {
     const preset = PRESET_GRADIENTS[name];
@@ -114,12 +160,6 @@ function getGradientInstance(name, colors, interpolation) {
   } else {
     const preset = PRESET_GRADIENTS.rainbow;
     instance = createGradient(preset.colors, preset);
-  }
-
-  // Limit cache size
-  if (gradientCache.size > 50) {
-    const firstKey = gradientCache.keys().next().value;
-    gradientCache.delete(firstKey);
   }
 
   gradientCache.set(key, instance);

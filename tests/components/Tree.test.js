@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
+import chalk from 'chalk';
 import { renderTree } from '../../src/components/Tree.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -529,129 +530,51 @@ describe('Tree component', () => {
     });
   });
 
-  describe('custom colors', () => {
-    test('applies custom node color when specified', () => {
-      const data = [
-        {
-          name: 'custom-file.js',
-          color: 'red'
-        }
-      ];
-      const result = renderTree({ data });
-      // Should not crash and should render the node
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('custom-file.js');
-    });
+  describe('colors', () => {
+    const data = [
+      {
+        name: 'folder',
+        children: [
+          { name: 'file1.js' },
+          { name: 'nested', children: [{ name: 'file2.js' }] }
+        ]
+      }
+    ];
 
-    test('applies custom color to folder nodes', () => {
-      const data = [
-        {
-          name: 'custom-folder',
-          color: 'green',
-          children: [
-            { name: 'child.js' }
-          ]
-        }
-      ];
-      const result = renderTree({ data });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('custom-folder');
-      expect(stripped).toContain('child.js');
-    });
-
-    test('custom node color overrides default colors', () => {
-      const data = [
-        {
-          name: 'parent',
-          children: [
-            { name: 'normal.js' },
-            { name: 'custom.js', color: 'yellow' }
-          ]
-        }
-      ];
-      const result = renderTree({ data });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('normal.js');
-      expect(stripped).toContain('custom.js');
-    });
-
-    test('applies folderColor prop', () => {
-      const data = [
-        {
-          name: 'folder',
-          children: [{ name: 'file.js' }]
-        }
-      ];
+    test('folderColor styles the folders, always bold', () => {
       const result = renderTree({ data, folderColor: 'cyan' });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('folder');
+
+      expect(result).toContain(chalk.cyan.bold('folder'));
+      expect(result).toContain(chalk.cyan.bold('nested'));
+      expect(result).not.toContain(chalk.cyan.bold('file1.js'));
     });
 
-    test('applies fileColor prop', () => {
-      const data = [{ name: 'file.js' }];
-      const result = renderTree({ data, fileColor: 'magenta' });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('file.js');
+    test('fileColor styles the files, unstyled by default', () => {
+      expect(renderTree({ data, fileColor: '#010203' })).toContain(chalk.hex('#010203')('file1.js'));
+      expect(renderTree({ data }).split('\n')[1]).toEndWith(' \x1b[39mfile1.js');
     });
 
-    test('applies branchColor prop', () => {
-      const data = [
-        {
-          name: 'folder',
-          children: [
-            { name: 'file1.js' },
-            { name: 'file2.js' }
-          ]
-        }
-      ];
-      const result = renderTree({ data, branchColor: 'yellow' });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('├');
-      expect(stripped).toContain('└');
-    });
-  });
+    test('branchColor styles the branches, whatever their characters', () => {
+      const [, first, last, nested] = renderTree({ data, branchColor: 'yellow', treeStyle: 'bold' }).split('\n');
 
-  describe('color combinations', () => {
-    test('combines showIcons with custom colors', () => {
-      const data = [
-        {
-          name: 'colored-folder',
-          color: 'green',
-          children: [
-            { name: 'colored-file.js', color: 'red' }
-          ]
-        }
-      ];
-      const result = renderTree({ data, showIcons: true });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('📁');
-      expect(stripped).toContain('📄');
-      expect(stripped).toContain('colored-folder');
-      expect(stripped).toContain('colored-file.js');
+      expect(first).toStartWith(chalk.yellow('┣━━ '));
+      expect(last).toStartWith(chalk.yellow('┗━━ '));
+      expect(nested).toStartWith('    ' + chalk.yellow('┗━━ '));
     });
 
-    test('combines treeStyle with custom colors', () => {
-      const data = [
-        {
-          name: 'folder',
-          children: [
-            { name: 'file1.js' },
-            { name: 'file2.js' }
-          ]
-        }
-      ];
+    test('the color of a node overrides the one of its kind', () => {
       const result = renderTree({
-        data,
-        treeStyle: 'bold',
+        data: [
+          { name: 'folder', color: 'green', children: [{ name: 'custom.js', color: 'red' }, { name: 'normal.js' }] }
+        ],
         folderColor: 'cyan',
         fileColor: 'yellow',
-        branchColor: 'magenta'
+        showIcons: true
       });
-      const stripped = stripAnsi(result);
-      expect(stripped).toContain('┣');
-      expect(stripped).toContain('┗');
-      expect(stripped).toContain('folder');
-      expect(stripped).toContain('file1.js');
+
+      expect(result).toContain('📁 ' + chalk.green.bold('folder'));
+      expect(result).toContain('📄 ' + chalk.red('custom.js'));
+      expect(result).toContain('📄 ' + chalk.yellow('normal.js'));
     });
   });
 });

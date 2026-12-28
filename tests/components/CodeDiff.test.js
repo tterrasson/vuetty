@@ -2,8 +2,9 @@
  * Tests for CodeDiff component
  */
 
-import { test, expect, describe } from 'bun:test';
-import CodeDiff from '../../src/components/CodeDiff.js';
+import { test, expect, describe, spyOn } from 'bun:test';
+import { LRUCache } from '../../src/infra/lruCache.js';
+import CodeDiff, { clearCodeDiffCache } from '../../src/components/CodeDiff.js';
 import { renderHandlerRegistry } from '../../src/core/renderHandlers.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
@@ -489,7 +490,7 @@ describe('CodeDiff component', () => {
 });
 
 describe('CodeDiff side-by-side width handling', () => {
-  test('uses half of _contentWidth for the left column instead of hardcoded 40', () => {
+  test('splits the available width between both sides', () => {
     const handler = renderHandlerRegistry.handlers.get('codediff');
 
     const component = CodeDiff.setup({
@@ -505,8 +506,8 @@ describe('CodeDiff side-by-side width handling', () => {
     const output = handler.render({ props: vnode.props, type: 'codediff' });
     const firstLine = stripAnsi(output).split('\n')[0];
 
-    // Line numbers (2 chars) + marker (2 chars) + left column (50) + space of ' | '
-    expect(firstLine.indexOf('|')).toBe(2 + 2 + 50 + 1);
+    // Two sides of (100 - separator) / 2 columns, gutters included
+    expect(firstLine.indexOf('|')).toBe(48 + 1);
   });
 
   test('falls back to 40-column layout when no width is available', () => {
@@ -516,7 +517,9 @@ describe('CodeDiff side-by-side width handling', () => {
       oldCode: 'line1\nold line',
       newCode: 'line1\nnew line',
       mode: 'side-by-side',
-      showLineNumbers: true
+      showLineNumbers: true,
+      border: false,
+      padding: 0
     });
     const vnode = component();
     const output = handler.render({ props: vnode.props, type: 'codediff' });
@@ -524,5 +527,56 @@ describe('CodeDiff side-by-side width handling', () => {
 
     // Line numbers (2 chars) + marker (2 chars) + left column (40) + space of ' | '
     expect(firstLine.indexOf('|')).toBe(2 + 2 + 40 + 1);
+  });
+});
+
+describe('CodeDiff frame', () => {
+  const long = 'x'.repeat(200);
+  const render = (props) => {
+    const vnode = CodeDiff.setup({ oldCode: 'a\tb\n', newCode: `${long}\n`, language: 'text', showLineNumbers: true, ...props })();
+    return renderHandlerRegistry.get('codediff').render({ props: vnode.props });
+  };
+
+  for (const mode of ['inline', 'side-by-side']) {
+    test(`${mode}: border and padding fit in the width, long lines are truncated`, () => {
+      const lines = stripAnsi(render({ mode, border: true, padding: 1, width: 40 })).split('\n');
+
+      expect(lines[0]).toBe('╭' + '─'.repeat(38) + '╮');
+      expect(lines[1]).toBe('│' + ' '.repeat(38) + '│');
+      expect(lines.at(-1)).toBe('╰' + '─'.repeat(38) + '╯');
+      expect(new Set(lines.map(line => line.length))).toEqual(new Set([40]));
+    });
+  }
+
+  test('no border and no padding leave the diff alone', () => {
+    expect(stripAnsi(render({ border: false, padding: 0, width: 20 })).split('\n')).toEqual([
+      '1   - a    b',
+      `  1 + ${'x'.repeat(14)}`
+    ]);
+  });
+
+  test('highlights each line once until the cache is cleared', () => {
+    clearCodeDiffCache();
+    const set = spyOn(LRUCache.prototype, 'set');
+    try {
+      const render = () => {
+        const { props } = CodeDiff.setup({
+          oldCode: 'const a = 1;', newCode: 'const a = 2;', language: 'javascript', mode: 'inline'
+        })();
+        return renderHandlerRegistry.get('codediff').render({ props });
+      };
+      const highlighted = () => set.mock.calls.filter(([key]) => String(key).startsWith('javascript:')).length;
+
+      const first = render();
+      expect(highlighted()).toBe(2);
+      expect(render()).toBe(first);
+      expect(highlighted()).toBe(2);
+
+      clearCodeDiffCache();
+      expect(render()).toBe(first);
+      expect(highlighted()).toBe(4);
+    } finally {
+      set.mockRestore();
+    }
   });
 });

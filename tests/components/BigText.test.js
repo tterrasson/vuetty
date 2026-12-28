@@ -7,9 +7,6 @@ import chalk from 'chalk';
 import { renderBigText, clearBigTextCache, getBigTextCacheStats } from '../../src/components/BigText.js';
 import { stripAnsi } from '../helpers/test-utils.js';
 
-// Check if terminal supports colors
-const supportsColor = chalk.level > 0;
-
 describe('BigText component', () => {
   describe('renderBigText', () => {
     test('renders text as ASCII art', () => {
@@ -81,49 +78,18 @@ describe('BigText component', () => {
       expect(firstLine).toMatch(/^\s+/);
     });
 
-    test('applies color styling', () => {
+    test.each([
+      ['color', { color: 'red' }, chalk.red],
+      ['bold', { bold: true }, chalk.bold],
+      ['dim', { dim: true }, chalk.dim],
+      ['underline', { underline: true }, chalk.underline],
+      ['bg', { bg: 'black' }, chalk.bgBlack],
+      ['several styles', { color: 'blue', bold: true, italic: true }, chalk.bold.italic.blue]
+    ])('applies %s to every line', (_name, props, style) => {
       clearBigTextCache();
-      const resultWithColor = renderBigText('A', { color: 'red' });
-      const resultWithoutColor = renderBigText('A', {});
+      const plainLines = renderBigText('A', {}).split('\n');
 
-      if (supportsColor) {
-        // With color support, styled output should differ
-        expect(resultWithColor).not.toBe(resultWithoutColor);
-        expect(stripAnsi(resultWithColor)).toBe(stripAnsi(resultWithoutColor));
-      } else {
-        // Without color support, outputs should be identical
-        expect(resultWithColor).toBe(resultWithoutColor);
-      }
-    });
-
-    test('applies bold styling', () => {
-      clearBigTextCache();
-      const resultWithBold = renderBigText('A', { bold: true });
-      const resultWithout = renderBigText('A', {});
-
-      if (supportsColor) {
-        expect(resultWithBold).not.toBe(resultWithout);
-        expect(stripAnsi(resultWithBold)).toBe(stripAnsi(resultWithout));
-      } else {
-        expect(resultWithBold).toBe(resultWithout);
-      }
-    });
-
-    test('applies multiple styles', () => {
-      clearBigTextCache();
-      const resultWithStyles = renderBigText('A', {
-        color: 'blue',
-        bold: true,
-        italic: true
-      });
-      const resultWithout = renderBigText('A', {});
-
-      if (supportsColor) {
-        expect(resultWithStyles).not.toBe(resultWithout);
-        expect(stripAnsi(resultWithStyles)).toBe(stripAnsi(resultWithout));
-      } else {
-        expect(resultWithStyles).toBe(resultWithout);
-      }
+      expect(renderBigText('A', props).split('\n')).toEqual(plainLines.map(line => style(line)));
     });
 
     test('handles horizontalLayout option', () => {
@@ -211,15 +177,8 @@ describe('BigText component', () => {
       const result1 = renderBigText('A', { color: 'red', bold: true });
       const result2 = renderBigText('A', { color: 'blue' });
 
-      if (supportsColor) {
-        // Different styles should produce different results
-        expect(result1).not.toBe(result2);
-        // But stripped content should be the same
-        expect(stripAnsi(result1)).toBe(stripAnsi(result2));
-      } else {
-        // Without color support, outputs should be identical
-        expect(result1).toBe(result2);
-      }
+      expect(result1).not.toBe(result2);
+      expect(stripAnsi(result1)).toBe(stripAnsi(result2));
     });
   });
 
@@ -284,43 +243,5 @@ describe('BigText component', () => {
       expect(stripped.split('\n').length).toBeGreaterThan(1);
     });
 
-    test('applies dim styling', () => {
-      clearBigTextCache();
-      const resultWithDim = renderBigText('A', { dim: true });
-      const resultWithout = renderBigText('A', {});
-
-      if (supportsColor) {
-        expect(resultWithDim).not.toBe(resultWithout);
-        expect(stripAnsi(resultWithDim)).toBe(stripAnsi(resultWithout));
-      } else {
-        expect(resultWithDim).toBe(resultWithout);
-      }
-    });
-
-    test('applies underline styling', () => {
-      clearBigTextCache();
-      const resultWithUnderline = renderBigText('A', { underline: true });
-      const resultWithout = renderBigText('A', {});
-
-      if (supportsColor) {
-        expect(resultWithUnderline).not.toBe(resultWithout);
-        expect(stripAnsi(resultWithUnderline)).toBe(stripAnsi(resultWithout));
-      } else {
-        expect(resultWithUnderline).toBe(resultWithout);
-      }
-    });
-
-    test('applies bg styling', () => {
-      clearBigTextCache();
-      const resultWithBg = renderBigText('A', { bg: 'black' });
-      const resultWithout = renderBigText('A', {});
-
-      if (supportsColor) {
-        expect(resultWithBg).not.toBe(resultWithout);
-        expect(stripAnsi(resultWithBg)).toBe(stripAnsi(resultWithout));
-      } else {
-        expect(resultWithBg).toBe(resultWithout);
-      }
-    });
   });
 });

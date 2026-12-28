@@ -1,25 +1,19 @@
 // src/components/Tree.js
 import { h, inject } from 'vue';
 import chalk from 'chalk';
-import { VUETTY_VIEWPORT_STATE_KEY, VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { VUETTY_VIEWPORT_STATE_KEY } from '@core/vuettyKeys.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import { boxProps } from '@core/layoutProps.js';
 import { getChalkColorChain } from '@utils/colorUtils.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 
-// Tree branch character themes
+// Tree branch character themes (any other name, like 'rounded', means default)
 const TREE_CHARS = {
   default: {
     branch: '├',      // intermediate child
     last: '└',        // last child
     vertical: '│',    // vertical continuation
     horizontal: '──'  // horizontal line
-  },
-  rounded: {
-    branch: '├',
-    last: '└',
-    vertical: '│',
-    horizontal: '──'
   },
   bold: {
     branch: '┣',
@@ -95,30 +89,16 @@ export default {
   },
 
   setup(props) {
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
+    const { themed } = useComponentTheme('tree', props);
 
     return () => {
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
-
-      // Apply theme defaults
-      const effectiveBranchColor = props.branchColor ?? theme?.components?.tree?.branchColor ?? 'gray';
-      const effectiveFolderColor = props.folderColor ?? theme?.components?.tree?.folderColor ?? 'blue';
-      const effectiveFileColor = props.fileColor ?? theme?.components?.tree?.fileColor ?? props.color ?? null;
-
-      // Apply theme defaults for treeStyle
-      const effectiveTreeStyle = props.treeStyle ?? theme?.components?.tree?.treeStyle ?? 'default';
-
       return h('tree', {
         ...props,
-        branchColor: effectiveBranchColor,
-        folderColor: effectiveFolderColor,
-        fileColor: effectiveFileColor,
-        treeStyle: effectiveTreeStyle,
-        _injectedWidth: injectedWidth,
+        branchColor: themed('branchColor', 'gray'),
+        folderColor: themed('folderColor', 'blue'),
+        fileColor: themed('fileColor', props.color ?? null),
+        treeStyle: themed('treeStyle', 'default'),
         _viewportVersion: viewportState ? viewportState.version : 0
       });
     };
@@ -145,7 +125,7 @@ export function renderTree(props) {
   // Get tree characters from theme
   const treeChars = typeof treeStyle === 'string'
     ? (TREE_CHARS[treeStyle] || TREE_CHARS.default)
-    : treeStyle;
+    : (treeStyle || TREE_CHARS.default);
 
   const lines = [];
   const branchStyle = getChalkColorChain(branchColor) || chalk;
@@ -202,25 +182,15 @@ export function renderTree(props) {
     // Render children recursively
     if (hasChildren) {
       const childCount = node.children.length;
+      // Build new prefix for children once:
+      // - At depth 0 (root), children start with empty prefix (just their connector)
+      // - Otherwise, extend the prefix based on whether current node is last
+      const newPrefix = depth === 0
+        ? ''
+        : prefix + (isLast ? '    ' : branchStyle(treeChars.vertical) + '   ');
 
       for (let i = 0; i < childCount; i++) {
-        const child = node.children[i];
-        const isChildLast = i === childCount - 1;
-
-        // Build new prefix for children:
-        // The prefix accumulates for the grandchildren, not for the direct children
-        // - At depth 0 (root), children start with empty prefix (just their connector)
-        // - Otherwise, we extend the prefix based on whether current node is last
-        let newPrefix;
-        if (depth === 0) {
-          // Root's direct children have no prefix (their connector is first character)
-          newPrefix = '';
-        } else {
-          // Add continuation character (│ or spaces) to prefix for grandchildren
-          newPrefix = prefix + (isLast ? '    ' : branchStyle(treeChars.vertical) + '   ');
-        }
-
-        renderNode(child, newPrefix, isChildLast, depth + 1);
+        renderNode(node.children[i], newPrefix, i === childCount - 1, depth + 1);
       }
     }
   }

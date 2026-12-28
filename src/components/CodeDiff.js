@@ -1,13 +1,34 @@
 // src/components/CodeDiff.js
-import { h, inject } from 'vue';
+import { h } from 'vue';
 import { diffLines } from 'diff';
 import { highlight } from 'cli-highlight';
 import { boxProps } from '@core/layoutProps.js';
-import { VUETTY_THEME_KEY } from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { useParentWidth } from '@composables/useParentSize.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import { preserveBackground, getAnsiBgCode, getChalkColor } from '@utils/colorUtils.js';
-import { getTerminalWidth } from '@utils/renderUtils.js';
+import { truncateWithAnsi, getSpaces, padLabelToWidth } from '@utils/renderUtils.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
+import { getCacheConfig } from '@infra/cacheConfig.js';
+import { resolveDimension } from '@utils/dimensions.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
+import { renderBox } from './Box.js';
+
+// Columns of ' | ' between both sides, and default size of the code of a side when the width is unknown
+const SIDE_SEPARATOR_WIDTH = 3;
+const DEFAULT_SIDE_CODE_WIDTH = 40;
+
+// Highlighted lines, shared by all instances: they only depend on the code and the language
+const highlightCache = new LRUCache(() => getCacheConfig().components.codeDiff.highlight);
+
+/**
+ * Clear the highlighted lines
+ */
+export function clearCodeDiffCache() {
+  highlightCache.clear();
+}
+
+cacheRegistry.register({ name: 'codeDiff', clear: clearCodeDiffCache, stats: () => ({ size: highlightCache.size, maxSize: highlightCache.maxSize }) });
 
 /**
  * CodeDiff component
@@ -60,8 +81,8 @@ export default {
   },
 
   setup(props) {
-    const parentWidthContext = inject(WIDTH_CONTEXT_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
+    const getParentWidth = useParentWidth();
+    const { theme, themed } = useComponentTheme('codeDiff', props);
 
     // Cache for diff computation
     let lastOldCode = '';
@@ -85,64 +106,28 @@ export default {
      * Get effective width for content
      */
     function getEffectiveWidth() {
-      if (props.width !== null && props.width !== undefined) {
-        return props.width;
-      }
-      if (parentWidthContext !== null) {
-        const contextWidth = typeof parentWidthContext === 'function'
-          ? parentWidthContext()
-          : parentWidthContext;
-        const isValidWidth = contextWidth !== null &&
-          contextWidth !== undefined &&
-          contextWidth > 0;
-        if (isValidWidth) {
-          return contextWidth;
-        }
-      }
-      return null;
+      const contextWidth = getParentWidth();
+
+      return resolveDimension(props.width, contextWidth) ?? (contextWidth > 0 ? contextWidth : null);
     }
 
     return () => {
-      const themeCodeDiff = theme?.components?.codeDiff || {};
-
-      // Resolve effective props with theme defaults
-      const effectiveProps = {
-        addedColor: props.addedColor ??
-          themeCodeDiff.addedColor ??
-          theme?.success ??
-          '#4ecca3',
-        removedColor: props.removedColor ??
-          themeCodeDiff.removedColor ??
-          theme?.danger ??
-          '#d64d64',
-        unchangedColor: props.unchangedColor ??
-          themeCodeDiff.unchangedColor ??
-          theme?.foreground ??
-          '#e6e8f0',
-        addedBg: props.addedBg ??
-          themeCodeDiff.addedBg ??
-          '#1a2f1a',
-        removedBg: props.removedBg ??
-          themeCodeDiff.removedBg ??
-          '#2f1a1a',
-        lineNumberColor: props.lineNumberColor ??
-          themeCodeDiff.lineNumberColor ??
-          '#4a4f6a',
-        codeBg: props.codeBg ??
-          themeCodeDiff.codeBg ??
-          theme?.components?.markdown?.codeBg ??
-          '#1a1a24',
-        borderColor: themeCodeDiff.borderColor ?? '#4a4f6a'
+      const colors = {
+        addedColor: themed('addedColor', theme?.success ?? '#4ecca3'),
+        removedColor: themed('removedColor', theme?.danger ?? '#d64d64'),
+        unchangedColor: themed('unchangedColor', theme?.foreground ?? '#e6e8f0'),
+        addedBg: themed('addedBg', '#1a2f1a'),
+        removedBg: themed('removedBg', '#2f1a1a'),
+        lineNumberColor: themed('lineNumberColor', '#4a4f6a'),
+        codeBg: themed('codeBg', theme?.components?.markdown?.codeBg ?? '#1a1a24'),
+        borderColor: themed('borderColor', '#4a4f6a')
       };
 
       const diff = computeDiff(props.oldCode || '', props.newCode || '');
       const effectiveWidth = getEffectiveWidth();
 
-      // Calculate content width (accounting for border and padding)
-      const borderOverhead = props.border ? 2 : 0;
-      const paddingOverhead = (props.padding || 0) * 2;
-      const contentWidth = effectiveWidth
-        ? effectiveWidth - borderOverhead - paddingOverhead
+      const contentWidth = effectiveWidth !== null
+        ? Math.max(1, effectiveWidth - getHorizontalOverhead(props))
         : null;
 
       // Build enhanced props for render handler
@@ -159,9 +144,12 @@ export default {
         showAll: props.showAll,
         border: props.border,
         padding: props.padding,
+        paddingLeft: props.paddingLeft,
+        paddingRight: props.paddingRight,
+        paddingTop: props.paddingTop,
+        paddingBottom: props.paddingBottom,
         width: props.width,
-        // Effective color props (resolved from theme)
-        ...effectiveProps,
+        ...colors,
         // Internal props
         _diff: diff,
         _contentWidth: contentWidth
@@ -173,6 +161,13 @@ export default {
 };
 
 /**
+ * Columns taken by the border and the horizontal padding
+ */
+function getHorizontalOverhead({ border, padding, paddingLeft, paddingRight }) {
+  return (border ? 2 : 0) + (paddingLeft ?? padding ?? 0) + (paddingRight ?? padding ?? 0);
+}
+
+/**
  * Apply syntax highlighting to a line of code
  * @param {string} line - Line of code
  * @param {string} language - Programming language
@@ -181,17 +176,23 @@ export default {
 function highlightLine(line, language) {
   if (!line || language === 'text') return line;
 
+  const cacheKey = `${language}:${line}`;
+  const cached = highlightCache.get(cacheKey);
+  if (cached !== null) return cached;
+
+  // Remove trailing newline for highlighting
+  let highlighted = line.replace(/\n$/, '');
   try {
-    // Remove trailing newline for highlighting
-    const trimmed = line.replace(/\n$/, '');
-    const highlighted = highlight(trimmed, {
+    highlighted = highlight(highlighted, {
       language: language,
       ignoreIllegals: true
     });
-    return highlighted;
   } catch {
-    return line.replace(/\n$/, '');
+    // Unknown language: keep the plain text
   }
+
+  highlightCache.set(cacheKey, highlighted);
+  return highlighted;
 }
 
 /**
@@ -201,7 +202,7 @@ function highlightLine(line, language) {
  * @returns {string} Padded line number
  */
 function formatLineNumber(num, width) {
-  if (num === null) return ' '.repeat(width);
+  if (num === null) return getSpaces(width);
   return String(num).padStart(width, ' ');
 }
 
@@ -212,6 +213,34 @@ class CodeDiffRenderHandler extends RenderHandler {
   render(ctx) {
     const { props } = ctx;
 
+    // Prefer the width computed by the layout over the one known at setup time
+    const outerWidth = ctx.getEffectiveWidth?.() ?? null;
+    const contentWidth = outerWidth !== null
+      ? Math.max(1, outerWidth - getHorizontalOverhead(props))
+      : props._contentWidth ?? null;
+
+    const content = this.renderDiff(props, contentWidth);
+    if (!content) return '';
+
+    return renderBox(content, {
+      border: props.border ?? false,
+      color: props.borderColor,
+      padding: props.padding ?? 0,
+      paddingLeft: props.paddingLeft,
+      paddingRight: props.paddingRight,
+      paddingTop: props.paddingTop,
+      paddingBottom: props.paddingBottom,
+      width: contentWidth === null ? null : contentWidth + getHorizontalOverhead(props)
+    });
+  }
+
+  /**
+   * Render the diff itself, one line of code per output line: lines wider than
+   * contentWidth are truncated (null: unlimited)
+   */
+  renderDiff(props, contentWidth) {
+    const fit = (line) => contentWidth === null ? line : truncateWithAnsi(line, contentWidth);
+
     // Get diff data from props
     const diff = props._diff || [];
 
@@ -219,34 +248,10 @@ class CodeDiffRenderHandler extends RenderHandler {
       return '';
     }
 
-    // Build line-by-line output
+    // Collect all lines with metadata in a single pass
     const lines = [];
     let oldLineNum = 1;
     let newLineNum = 1;
-
-    // Calculate max line number width
-    let totalOldLines = 0;
-    let totalNewLines = 0;
-    for (const part of diff) {
-      const partLines = part.value.split('\n').filter((l, i, arr) => {
-        return i < arr.length - 1 || l !== '';
-      });
-      if (part.removed) {
-        totalOldLines += partLines.length;
-      } else if (part.added) {
-        totalNewLines += partLines.length;
-      } else {
-        totalOldLines += partLines.length;
-        totalNewLines += partLines.length;
-      }
-    }
-
-    const maxOldNum = Math.max(totalOldLines, 1);
-    const maxNewNum = Math.max(totalNewLines, 1);
-    const oldNumWidth = String(maxOldNum).length;
-    const newNumWidth = String(maxNewNum).length;
-
-    // Collect all lines with metadata
     const allLines = [];
     for (const part of diff) {
       const partLines = part.value.split('\n');
@@ -254,7 +259,8 @@ class CodeDiffRenderHandler extends RenderHandler {
       const lineCount = hasTrailing ? partLines.length - 1 : partLines.length;
 
       for (let i = 0; i < lineCount; i++) {
-        const line = partLines[i];
+        // Tabs have no fixed width in a terminal
+        const line = partLines[i].replace(/\t/g, '    ');
         let type = 'unchanged';
         let oldNum = null;
         let newNum = null;
@@ -274,43 +280,15 @@ class CodeDiffRenderHandler extends RenderHandler {
       }
     }
 
-    // Filter by context
-    let linesToRender = allLines;
-    if (!props.showAll && props.context >= 0) {
-      const changeIndices = new Set();
-      allLines.forEach((l, i) => {
-        if (l.type !== 'unchanged') changeIndices.add(i);
-      });
-
-      const showIndices = new Set();
-      for (const idx of changeIndices) {
-        const rangeStart = Math.max(0, idx - props.context);
-        const rangeEnd = Math.min(allLines.length - 1, idx + props.context);
-        for (let i = rangeStart; i <= rangeEnd; i++) {
-          showIndices.add(i);
-        }
-      }
-
-      linesToRender = [];
-      let lastShownIdx = -1;
-      const sortedIndices = [...showIndices].sort((a, b) => a - b);
-
-      for (const idx of sortedIndices) {
-        if (lastShownIdx !== -1 && idx > lastShownIdx + 1) {
-          const skippedCount = idx - lastShownIdx - 1;
-          linesToRender.push({ type: 'separator', count: skippedCount });
-        }
-        linesToRender.push(allLines[idx]);
-        lastShownIdx = idx;
-      }
-    }
+    const oldNumWidth = String(Math.max(oldLineNum - 1, 1)).length;
+    const newNumWidth = String(Math.max(newLineNum - 1, 1)).length;
 
     // Get chalk colors
-    const addedChalk = getChalkColor(props.addedColor);
-    const removedChalk = getChalkColor(props.removedColor);
     const lineNumChalk = getChalkColor(props.lineNumberColor);
-    const addedBgCode = getAnsiBgCode(props.addedBg);
-    const removedBgCode = getAnsiBgCode(props.removedBg);
+    const codeStyles = {
+      added: { marker: getChalkColor(props.addedColor).bold('+ '), bgCode: getAnsiBgCode(props.addedBg) },
+      removed: { marker: getChalkColor(props.removedColor).bold('- '), bgCode: getAnsiBgCode(props.removedBg) }
+    };
 
     // Render based on mode
     if (props.mode === 'side-by-side') {
@@ -319,25 +297,20 @@ class CodeDiffRenderHandler extends RenderHandler {
         props,
         oldNumWidth,
         newNumWidth,
-        addedChalk,
-        removedChalk,
+        codeStyles,
         lineNumChalk,
-        addedBgCode,
-        removedBgCode
+        contentWidth
       );
     }
 
     // Inline mode
-    for (const item of linesToRender) {
-      if (item.type === 'separator') {
-        const plural = item.count > 1 ? 's' : '';
-        const sepText = `@@ ${item.count} line${plural} hidden @@`;
-        const sep = lineNumChalk(sepText);
-        lines.push(sep);
+    for (const entry of selectVisibleLines(allLines.length, i => allLines[i].type !== 'unchanged', props)) {
+      if (entry.hiddenCount) {
+        lines.push(fit(lineNumChalk(formatHiddenLines(entry.hiddenCount))));
         continue;
       }
 
-      const { line, type, oldNum, newNum } = item;
+      const { line, type, oldNum, newNum } = allLines[entry.index];
       let output = '';
 
       // Line numbers
@@ -347,33 +320,60 @@ class CodeDiffRenderHandler extends RenderHandler {
         output += lineNumChalk(`${oldNumStr} ${newNumStr} `);
       }
 
-      // Marker
-      if (type === 'removed') {
-        output += removedChalk.bold('- ');
-      } else if (type === 'added') {
-        output += addedChalk.bold('+ ');
-      } else {
-        output += '  ';
-      }
-
-      // Content with highlighting
-      let content = highlightLine(line, props.language);
-
-      // Apply background
-      if (type === 'removed' && removedBgCode) {
-        const preserved = preserveBackground(content, removedBgCode);
-        content = removedBgCode + preserved + '\x1b[0m';
-      } else if (type === 'added' && addedBgCode) {
-        const preserved = preserveBackground(content, addedBgCode);
-        content = addedBgCode + preserved + '\x1b[0m';
-      }
-
-      output += content;
-      lines.push(output);
+      output += renderCode({ line, type }, props.language, codeStyles);
+      lines.push(fit(output));
     }
 
     return lines.join('\n');
   }
+}
+
+/**
+ * Render a line of code after its marker, over the background of its type
+ */
+function renderCode({ line, type }, language, codeStyles) {
+  const code = highlightLine(line, language);
+  const style = codeStyles[type];
+  if (!style) return '  ' + code;
+
+  const { marker, bgCode } = style;
+  return marker + (bgCode ? bgCode + preserveBackground(code, bgCode) + '\x1b[0m' : code);
+}
+
+/**
+ * Select the lines to display: all of them, or the changes with their context
+ *
+ * @param {number} count - Number of lines
+ * @param {Function} isChanged - (index) => boolean
+ * @param {Object} props - showAll and context (negative: unlimited)
+ * @returns {Array<{ index: number } | { hiddenCount: number }>} Lines in order,
+ *   with the number of lines hidden between two of them
+ */
+function selectVisibleLines(count, isChanged, { showAll, context }) {
+  const entries = [];
+  const limited = !showAll && context >= 0;
+  let nextIndex = 0;
+
+  const show = (index) => {
+    if (entries.length > 0 && index > nextIndex) entries.push({ hiddenCount: index - nextIndex });
+    entries.push({ index });
+    nextIndex = index + 1;
+  };
+
+  for (let i = 0; i < count; i++) {
+    if (!limited) {
+      show(i);
+    } else if (isChanged(i)) {
+      const end = Math.min(count - 1, i + context);
+      for (let j = Math.max(nextIndex, i - context); j <= end; j++) show(j);
+    }
+  }
+
+  return entries;
+}
+
+function formatHiddenLines(count) {
+  return `@@ ${count} line${count > 1 ? 's' : ''} hidden @@`;
 }
 
 /**
@@ -384,12 +384,14 @@ function renderSideBySideOutput(
   props,
   oldNumWidth,
   newNumWidth,
-  addedChalk,
-  removedChalk,
+  codeStyles,
   lineNumChalk,
-  addedBgCode,
-  removedBgCode
+  contentWidth
 ) {
+  const gutterWidth = (props.showLineNumbers ? Math.max(oldNumWidth, newNumWidth) + 1 : 0) + 2;
+  const sideWidth = contentWidth === null
+    ? gutterWidth + DEFAULT_SIDE_CODE_WIDTH
+    : Math.max(1, Math.floor((contentWidth - SIDE_SEPARATOR_WIDTH) / 2));
   const leftLines = [];
   const rightLines = [];
   let oldLineNum = 1;
@@ -420,95 +422,28 @@ function renderSideBySideOutput(
     i++;
   }
 
-  // Filter by context
-  let indicesToShow;
-  if (!props.showAll && props.context >= 0) {
-    const changeIndices = new Set();
-    for (let j = 0; j < leftLines.length; j++) {
-      if (leftLines[j].type !== 'unchanged' || rightLines[j].type !== 'unchanged') {
-        changeIndices.add(j);
-      }
-    }
-    indicesToShow = new Set();
-    for (const idx of changeIndices) {
-      const rangeStart = Math.max(0, idx - props.context);
-      const rangeEnd = Math.min(leftLines.length - 1, idx + props.context);
-      for (let k = rangeStart; k <= rangeEnd; k++) {
-        indicesToShow.add(k);
-      }
-    }
-  } else {
-    indicesToShow = new Set([...Array(leftLines.length).keys()]);
-  }
-
-  const sortedIndices = [...indicesToShow].sort((a, b) => a - b);
+  const isChanged = (index) => leftLines[index].type !== 'unchanged' || rightLines[index].type !== 'unchanged';
   const outputLines = [];
-  let lastIdx = -1;
 
-  for (const idx of sortedIndices) {
-    if (lastIdx !== -1 && idx > lastIdx + 1) {
-      const skipped = idx - lastIdx - 1;
-      const plural = skipped > 1 ? 's' : '';
-      const sepText = `@@ ${skipped} line${plural} hidden @@`;
-      outputLines.push(lineNumChalk(sepText));
-    }
-    lastIdx = idx;
+  const renderSide = (item, numWidth) => {
+    const lineNumber = props.showLineNumbers
+      ? lineNumChalk(formatLineNumber(item.num, numWidth) + ' ')
+      : '';
+    return lineNumber + renderCode(item, props.language, codeStyles);
+  };
 
-    const left = leftLines[idx];
-    const right = rightLines[idx];
-    let line = '';
-
-    // Left side
-    if (props.showLineNumbers) {
-      line += lineNumChalk(formatLineNumber(left.num, oldNumWidth) + ' ');
+  for (const { index, hiddenCount } of selectVisibleLines(leftLines.length, isChanged, props)) {
+    if (hiddenCount) {
+      const separator = lineNumChalk(formatHiddenLines(hiddenCount));
+      outputLines.push(contentWidth === null ? separator : truncateWithAnsi(separator, contentWidth));
+      continue;
     }
 
-    if (left.type === 'removed') {
-      line += removedChalk.bold('- ');
-      let content = highlightLine(left.line, props.language);
-      if (removedBgCode) {
-        const preserved = preserveBackground(content, removedBgCode);
-        content = removedBgCode + preserved + '\x1b[0m';
-      }
-      line += content;
-    } else if (left.type === 'empty') {
-      line += '  ';
-    } else {
-      line += '  ';
-      line += highlightLine(left.line, props.language);
-    }
+    const left = padLabelToWidth(renderSide(leftLines[index], oldNumWidth), sideWidth);
+    const right = renderSide(rightLines[index], newNumWidth);
 
-    // Pad left side (use half of the available content width when known)
-    const leftWidth = getTerminalWidth(left.line || '');
-    const targetWidth = props._contentWidth
-      ? Math.max(4, Math.floor(props._contentWidth / 2))
-      : 40;
-    line += ' '.repeat(Math.max(0, targetWidth - leftWidth));
-
-    // Separator
-    line += lineNumChalk(' | ');
-
-    // Right side
-    if (props.showLineNumbers) {
-      line += lineNumChalk(formatLineNumber(right.num, newNumWidth) + ' ');
-    }
-
-    if (right.type === 'added') {
-      line += addedChalk.bold('+ ');
-      let content = highlightLine(right.line, props.language);
-      if (addedBgCode) {
-        const preserved = preserveBackground(content, addedBgCode);
-        content = addedBgCode + preserved + '\x1b[0m';
-      }
-      line += content;
-    } else if (right.type === 'empty') {
-      line += '  ';
-    } else {
-      line += '  ';
-      line += highlightLine(right.line, props.language);
-    }
-
-    outputLines.push(line);
+    const assembled = left + lineNumChalk(' | ') + (contentWidth === null ? right : truncateWithAnsi(right, sideWidth));
+    outputLines.push(contentWidth === null ? assembled : truncateWithAnsi(assembled, contentWidth));
   }
 
   return outputLines.join('\n');

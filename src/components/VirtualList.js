@@ -7,13 +7,8 @@ import {
   watch,
   onUnmounted
 } from 'vue';
-import {
-  VUETTY_INPUT_MANAGER_KEY,
-  VUETTY_INSTANCE_KEY,
-  VUETTY_VIEWPORT_STATE_KEY,
-  VUETTY_THEME_KEY
-} from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { VUETTY_INPUT_MANAGER_KEY, VUETTY_INSTANCE_KEY, VUETTY_VIEWPORT_STATE_KEY } from '@core/vuettyKeys.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 import { adjustToHeight } from '@utils/heightUtils.js';
@@ -177,16 +172,17 @@ export function getVirtualListScrollOffset(windowState, action) {
 }
 
 export function pruneVirtualListCache(itemCache, windowState, maxSize) {
-  if (!itemCache || itemCache.size <= maxSize) return;
+  const safeMax = Math.max(0, maxSize);
+  if (!itemCache || itemCache.size <= safeMax) return;
 
   const state = getVirtualListWindow(windowState);
   const center = (state.visibleStart + state.visibleEnd) / 2;
-  const keys = Array.from(itemCache.keys())
-    .map(index => ({ index, distance: Math.abs(index - center) }))
-    .sort((a, b) => b.distance - a.distance);
+  const farthestFirst = Array.from(itemCache.keys())
+    .sort((a, b) => Math.abs(b - center) - Math.abs(a - center));
 
-  while (itemCache.size > maxSize && keys.length > 0) {
-    itemCache.delete(keys.shift().index);
+  const excess = Math.min(itemCache.size - safeMax, farthestFirst.length);
+  for (let i = 0; i < excess; i++) {
+    itemCache.delete(farthestFirst[i]);
   }
 }
 
@@ -254,8 +250,7 @@ export default {
     const inputManager = inject(VUETTY_INPUT_MANAGER_KEY, null);
     const vuettyInstance = inject(VUETTY_INSTANCE_KEY, null);
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
+    const { themed, themedOrNone } = useComponentTheme('virtualList', props);
     const componentId = `virtuallist-${++virtualListIdCounter}`;
 
     const scrollOffset = ref(0);
@@ -309,14 +304,13 @@ export default {
       emit('prune', event);
     }
 
-    function storeItem(index, item) {
+    function storeItem(index, item, bumpVersion = true) {
       itemCache.set(index, item);
-      pruneCache();
-      cacheVersion.value++;
+      if (bumpVersion) cacheVersion.value++;
     }
 
-    function ensureItem(index) {
-      if (itemCache.has(index) || pendingItems.has(index)) return;
+    function ensureItem(index, bumpVersion = true) {
+      if (itemCache.has(index) || pendingItems.has(index)) return false;
 
       let value;
       try {
@@ -325,8 +319,8 @@ export default {
         storeItem(index, {
           error,
           label: error?.message || String(error)
-        });
-        return;
+        }, bumpVersion);
+        return true;
       }
 
       if (isPromiseLike(value)) {
@@ -336,6 +330,7 @@ export default {
             if (pendingItems.get(index) !== value) return;
             pendingItems.delete(index);
             storeItem(index, item);
+            pruneCache();
           })
           .catch(error => {
             if (pendingItems.get(index) !== value) return;
@@ -344,18 +339,22 @@ export default {
               error,
               label: error?.message || String(error)
             });
+            pruneCache();
           });
-        return;
+        return false;
       }
 
-      storeItem(index, value);
+      storeItem(index, value, bumpVersion);
+      return true;
     }
 
     function ensureWindowItems() {
       const state = windowState.value;
+      let loadedSync = false;
       for (let index = state.renderStart; index < state.renderEnd; index++) {
-        ensureItem(index);
+        if (ensureItem(index, false)) loadedSync = true;
       }
+      if (loadedSync) cacheVersion.value++;
       pruneCache();
     }
 
@@ -507,15 +506,10 @@ export default {
 
     return () => {
       const state = windowState.value;
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
-      const effectiveFocusColor = props.focusColor || theme?.components?.virtualList?.focusColor || 'cyan';
-      const effectiveColor = props.color || theme?.components?.virtualList?.color;
-      const effectiveBg = props.bg !== undefined ? props.bg : theme?.components?.virtualList?.bg;
       const currentCacheVersion = cacheVersion.value;
       const viewportVersion = viewportState ? viewportState.version : 0;
       const keyExtractor = props.keyExtractor || defaultKeyExtractor;
+      const resolvedColor = themed('color');
 
       const children = [];
       for (let index = state.renderStart; index < state.renderEnd; index++) {
@@ -531,7 +525,7 @@ export default {
         const childContent = slots.default
           ? slots.default(slotProps)
           : [h('textbox', {
-              color: loading ? 'gray' : effectiveColor,
+              color: loading ? 'gray' : resolvedColor,
               dim: loading
             }, loading ? props.loadingText : String(item?.label ?? item ?? ''))];
         const itemKey = loading ? index : keyExtractor(item, index);
@@ -547,7 +541,6 @@ export default {
         ...props,
         _componentId: componentId,
         _clickable: true,
-        _injectedWidth: injectedWidth,
         _viewportVersion: viewportVersion,
         _cacheVersion: currentCacheVersion,
         scrollOffset: state.scrollOffset,
@@ -558,9 +551,9 @@ export default {
         visibleItems: state.visibleItems,
         maxScrollOffset: state.maxScrollOffset,
         isFocused: isFocused.value,
-        focusColor: effectiveFocusColor,
-        color: effectiveColor,
-        bg: effectiveBg
+        focusColor: themed('focusColor', 'cyan'),
+        color: resolvedColor,
+        bg: themedOrNone('bg')
       }, children);
     };
   }

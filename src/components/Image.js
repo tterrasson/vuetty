@@ -6,7 +6,9 @@ import TextBox from './TextBox.js';
 import Newline from './Newline.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
-import { getCacheConfig } from '@core/cacheConfig.js';
+import { getCacheConfig } from '@infra/cacheConfig.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 
 function getImageCacheSize() {
   return getCacheConfig().components.image.rendered;
@@ -14,7 +16,7 @@ function getImageCacheSize() {
 
 // Cache rendered images to avoid re-processing identical images
 // Key: src + width + height + preserveAspectRatio
-const imageCache = new Map();
+const imageCache = new LRUCache(getImageCacheSize);
 
 /**
  * Generate cache key for image
@@ -122,10 +124,6 @@ export default {
         const lines = rendered.split('\n').length;
 
         // Store in cache
-        if (imageCache.size >= getImageCacheSize()) {
-          const firstKey = imageCache.keys().next().value;
-          imageCache.delete(firstKey);
-        }
         imageCache.set(cacheKey, { data: rendered, lines });
 
         imageLines.value = lines;
@@ -241,3 +239,5 @@ renderHandlerRegistry.register('image', new ImageRenderHandler());
 export function clearImageCache() {
   imageCache.clear();
 }
+
+cacheRegistry.register({ name: 'image', clear: clearImageCache, stats: () => ({ size: imageCache.size, maxSize: imageCache.maxSize }) });

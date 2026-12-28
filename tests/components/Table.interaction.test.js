@@ -1,6 +1,8 @@
 
 import { test, expect, describe, mock, beforeEach } from 'bun:test';
 import { VUETTY_INPUT_MANAGER_KEY } from '../../src/core/vuettyKeys.js';
+import Table from '../../src/components/Table.js';
+import { runSetup } from '../helpers/test-utils.js';
 
 // Define mocks
 const mockInputManager = {
@@ -11,24 +13,8 @@ const mockInputManager = {
   focus: mock(),
 };
 
-const mockInject = mock((key) => {
-  if (key === VUETTY_INPUT_MANAGER_KEY) return mockInputManager;
-  return null;
-});
-
-// Mock Vue module
-const realVue = await import('vue');
-
-mock.module('vue', () => {
-  return {
-    ...realVue,
-    inject: mockInject
-  };
-});
-
-// Import component AFTER mocking
-// Note: We use dynamic import to ensure the mock is applied
-const { default: Table } = await import('../../src/components/Table.js');
+const setup = (props, context) =>
+  runSetup(Table, props, context, { [VUETTY_INPUT_MANAGER_KEY]: mockInputManager });
 
 describe('Table Interaction', () => {
   beforeEach(() => {
@@ -43,7 +29,7 @@ describe('Table Interaction', () => {
     const props = { headers: [], rows: [] };
     const context = { emit: () => {} };
 
-    Table.setup(props, context);
+    setup(props, context);
 
     expect(mockInputManager.registerComponent).toHaveBeenCalled();
     // Check if ID starts with table-
@@ -67,7 +53,7 @@ describe('Table Interaction', () => {
         }
     };
 
-    Table.setup(props, context);
+    setup(props, context);
 
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
@@ -100,7 +86,7 @@ describe('Table Interaction', () => {
         }
     };
 
-    Table.setup(props, context);
+    setup(props, context);
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     // Simulate Arrow Up
@@ -128,7 +114,7 @@ describe('Table Interaction', () => {
         }
     };
 
-    Table.setup(props, context);
+    setup(props, context);
     const [id, handler] = mockInputManager.registerComponent.mock.calls[0];
 
     // Page Down (moves by height = 5)

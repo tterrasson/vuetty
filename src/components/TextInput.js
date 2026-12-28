@@ -1,13 +1,9 @@
 // src/components/TextInput.js
 import { inject, onUnmounted, watch, computed, reactive, h } from 'vue';
 import chalk from 'chalk';
-import {
-  VUETTY_INPUT_MANAGER_KEY,
-  VUETTY_INSTANCE_KEY,
-  VUETTY_THEME_KEY,
-  VUETTY_VIEWPORT_STATE_KEY
-} from '@core/vuettyKeys.js';
-import { WIDTH_CONTEXT_KEY } from '@core/widthContext.js';
+import { VUETTY_INPUT_MANAGER_KEY, VUETTY_INSTANCE_KEY, VUETTY_VIEWPORT_STATE_KEY } from '@core/vuettyKeys.js';
+import { useParentWidth } from '@composables/useParentSize.js';
+import { useComponentTheme } from '@composables/useComponentTheme.js';
 import {
   KEY_LEFT,
   KEY_RIGHT,
@@ -25,6 +21,9 @@ import {
   isPrintable
 } from '@utils/keyParser.js';
 import { getChalkColor, getAnsiBgCode, preserveBackground } from '@utils/colorUtils.js';
+import { measureText, getSpaces, padLabelToWidth } from '@utils/renderUtils.js';
+import { nextGrapheme, previousGrapheme, snapToGrapheme, graphemes } from '@utils/graphemes.js';
+import { resolveDimension } from '@utils/dimensions.js';
 import { boxProps } from '@core/layoutProps.js';
 import { RenderHandler, renderHandlerRegistry } from '@core/renderHandlers.js';
 import { resolveHintText } from './renderHelpers.js';
@@ -56,7 +55,6 @@ const BORDER = {
   horizontal: '─',
   vertical: '│'
 };
-
 
 const PASTE_LONG_THRESHOLD_DEFAULT = 80;
 
@@ -109,11 +107,11 @@ export default {
   emits: ['update:modelValue', 'change', 'focus', 'blur', 'validate'],
 
   setup(props, { emit }) {
-    const inputManager = inject(VUETTY_INPUT_MANAGER_KEY);
+    const inputManager = inject(VUETTY_INPUT_MANAGER_KEY, null);
     const vuettyInstance = inject(VUETTY_INSTANCE_KEY, null);
-    const theme = inject(VUETTY_THEME_KEY, null);
+    const { theme, themeValue, themed, themedOrNone } = useComponentTheme('textInput', props);
     const viewportState = inject(VUETTY_VIEWPORT_STATE_KEY, null);
-    const injectedWidthContext = inject(WIDTH_CONTEXT_KEY, null);
+    const getParentWidth = useParentWidth();
     const componentId = `textinput-${++componentIdCounter}`;
 
     const state = reactive({
@@ -143,26 +141,14 @@ export default {
     // Compute effective width for internal calculations (content width, not including borders)
     const getEffectiveWidth = () => {
       // Resolve injected width from layout context
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
+      const injectedWidth = getParentWidth();
 
-      // Determine base width: explicit width prop, or injected width, or default 40
-      let baseWidth;
-      if (props.width !== undefined && props.width !== null) {
-        baseWidth = props.width;
-      } else if (injectedWidth !== undefined && injectedWidth !== null) {
-        // injectedWidth comes from parent context (Box provides content width)
-        baseWidth = injectedWidth;
-      } else {
-        baseWidth = 40;
-      }
+      // The width prop is the content width; other widths include both borders
+      const fixedWidth = resolveDimension(props.width);
+      if (fixedWidth !== undefined) return Math.max(1, fixedWidth);
 
-      // TextInput has borders (1 left + 1 right = 2 columns)
-      // If baseWidth is not from explicit width prop but from computed layout,
-      // we need to subtract borders to get content width
-      // Explicit width prop already represents content width
-      return baseWidth;
+      const outerWidth = resolveDimension(props.width, injectedWidth) ?? injectedWidth;
+      return outerWidth === undefined || outerWidth === null ? 40 : Math.max(1, outerWidth - 2);
     };
 
     function emitUpdate() {
@@ -173,12 +159,21 @@ export default {
       }
     }
 
-    function afterEdit() {
+    function clampCursor() {
       if (state.cursor > state.text.length) {
         state.cursor = state.text.length;
       } else if (state.cursor < 0) {
         state.cursor = 0;
       }
+    }
+
+    function afterCursorMove() {
+      clampCursor();
+      updateScroll();
+    }
+
+    function afterEdit() {
+      clampCursor();
       validate();
       updateScroll();
       emitUpdate();
@@ -209,35 +204,23 @@ export default {
     function getCursorVisualPosition() {
       const effectiveWidth = getEffectiveWidth();
       const lines = wrapTextWithIndices(state.text, effectiveWidth);
-      const cursor = state.cursor;
-
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (cursor >= line.startIndex && cursor <= line.endIndex) {
-          const isFullLine = line.text.length >= effectiveWidth;
-
-          if (cursor === line.endIndex && isFullLine && i < lines.length - 1) {
-            continue;
-          }
-
-          if (cursor === line.endIndex && isFullLine && i === lines.length - 1) {
-            return { row: i + 1, col: 0, visualLines: lines };
-          }
-
-          return { row: i, col: cursor - line.startIndex, visualLines: lines };
-        }
+      const position = locateCursor(lines, state.cursor, effectiveWidth);
+      if (position) {
+        const text = lines[position.row]?.text ?? '';
+        return { row: position.row, col: measureText(text.slice(0, position.index)), visualLines: lines };
       }
 
-      const lastLine = lines[lines.length - 1] || { text: '', startIndex: 0 };
-      return { row: lines.length - 1, col: cursor - lastLine.startIndex, visualLines: lines };
+      const lastLine = lines[lines.length - 1];
+      return { row: lines.length - 1, col: measureText(lastLine.text), visualLines: lines };
     }
 
     function updateScroll() {
       const { row, visualLines } = getCursorVisualPosition();
+      const totalRows = Math.max(visualLines.length, row + 1);
 
       let visibleRows = props.rows;
       if (props.autoResize) {
-        visibleRows = Math.max(props.minRows, visualLines.length);
+        visibleRows = Math.max(props.minRows, totalRows);
         if (props.maxRows) visibleRows = Math.min(visibleRows, props.maxRows);
       }
 
@@ -248,7 +231,7 @@ export default {
       }
 
       if (state.scrollOffset > 0) {
-        const maxScroll = Math.max(0, visualLines.length - visibleRows);
+        const maxScroll = Math.max(0, totalRows - visibleRows);
         if (state.scrollOffset > maxScroll) {
           state.scrollOffset = maxScroll;
         }
@@ -263,8 +246,7 @@ export default {
 
       if (targetRow >= 0 && targetRow < visualLines.length) {
         const targetLine = visualLines[targetRow];
-        const newCol = Math.min(col, targetLine.text.length);
-        state.cursor = targetLine.startIndex + newCol;
+        state.cursor = targetLine.startIndex + indexAtColumn(targetLine.text, col);
       }
 
       releaseVisualLinesArray(visualLines);
@@ -286,35 +268,37 @@ export default {
 
       // Navigation
       if (key === KEY_LEFT) {
-        if (state.cursor > 0) state.cursor--;
-        afterEdit();
+        state.cursor = previousGrapheme(text, state.cursor);
+        afterCursorMove();
         return true;
       }
       if (key === KEY_RIGHT) {
-        if (state.cursor < text.length) state.cursor++;
-        afterEdit();
+        state.cursor = nextGrapheme(text, state.cursor);
+        afterCursorMove();
         return true;
       }
       if (key === KEY_UP) {
         moveCursorVisual(-1);
-        afterEdit();
+        afterCursorMove();
         return true;
       }
       if (key === KEY_DOWN) {
         moveCursorVisual(1);
-        afterEdit();
+        afterCursorMove();
         return true;
       }
       if (key === KEY_HOME || key === KEY_CTRL_A) {
-        const lastNewline = text.lastIndexOf('\n', state.cursor - 1);
-        state.cursor = lastNewline === -1 ? 0 : lastNewline + 1;
-        afterEdit();
+        if (state.cursor > 0) {
+          const lastNewline = text.lastIndexOf('\n', state.cursor - 1);
+          state.cursor = lastNewline === -1 ? 0 : lastNewline + 1;
+        }
+        afterCursorMove();
         return true;
       }
       if (key === KEY_END || key === KEY_CTRL_E) {
         const nextNewline = text.indexOf('\n', state.cursor);
         state.cursor = nextNewline === -1 ? text.length : nextNewline;
-        afterEdit();
+        afterCursorMove();
         return true;
       }
 
@@ -336,8 +320,9 @@ export default {
             }
           }
           if (!deletedPaste) {
-            state.text = text.slice(0, pos - 1) + text.slice(pos);
-            state.cursor--;
+            const start = previousGrapheme(text, pos);
+            state.text = text.slice(0, start) + text.slice(pos);
+            state.cursor = start;
           }
         }
         afterEdit();
@@ -359,7 +344,7 @@ export default {
             }
           }
           if (!deletedPaste) {
-            state.text = text.slice(0, pos) + text.slice(pos + 1);
+            state.text = text.slice(0, pos) + text.slice(nextGrapheme(text, pos));
           }
         }
         afterEdit();
@@ -382,7 +367,7 @@ export default {
         return true;
       }
       if (isPrintable(parsedKey)) {
-        if (props.maxLength && text.length >= props.maxLength) return true;
+        if (props.maxLength && text.length + char.length > props.maxLength) return true;
 
         const pos = state.cursor;
         state.text = text.slice(0, pos) + char + text.slice(pos);
@@ -402,7 +387,10 @@ export default {
       if (!isLong) {
         const pos = state.cursor;
         let toInsert = content;
-        if (props.maxLength) toInsert = toInsert.slice(0, props.maxLength - state.text.length);
+        if (props.maxLength) {
+          const room = Math.max(0, props.maxLength - state.text.length);
+          toInsert = toInsert.slice(0, snapToGrapheme(toInsert, room));
+        }
         state.text = state.text.slice(0, pos) + toInsert + state.text.slice(pos);
         state.cursor += toInsert.length;
         afterEdit();
@@ -425,10 +413,10 @@ export default {
 
     function handleClick(_mouseEvent) {
       if (props.disabled || props.readonly) return;
-      inputManager.focus(componentId);
+      inputManager?.focus(componentId);
     }
 
-    inputManager.registerComponent(componentId, handleKey, {
+    inputManager?.registerComponent(componentId, handleKey, {
       disabled: props.disabled,
       pasteHandler: handlePaste
     });
@@ -443,14 +431,14 @@ export default {
     });
 
     watch(() => props.disabled, (val) => {
-      inputManager.setComponentDisabled(componentId, val);
+      inputManager?.setComponentDisabled(componentId, val);
     });
 
     watch(() => props.modelValue, (newValue) => {
       const normalizedNew = newValue || '';
       if (normalizedNew !== expandPasteTokens(state.text)) {
         state.text = normalizedNew;
-        state.cursor = Math.min(state.cursor, state.text.length);
+        state.cursor = snapToGrapheme(state.text, state.cursor);
         lastEmittedValue = normalizedNew;
         pasteStore.clear();
         validate();
@@ -458,153 +446,136 @@ export default {
       }
     }, { immediate: true });
 
-    // Cache props object
-    let cachedProps = null;
-    let lastStateSnapshot = '';
-    let lastInjectedWidth = undefined;
-    let lastViewportVersion = -1;
-    let lastThemeVersion = -1;
-
     return () => {
-      const stateSnapshot =
-        `${state.text}:${state.cursor}:${state.scrollOffset}:${state.isFocused}:${state.validationError}`;
+      const injectedWidth = getParentWidth();
 
-      // Resolve width context
-      const injectedWidth = typeof injectedWidthContext === 'function'
-        ? injectedWidthContext()
-        : injectedWidthContext;
+      const nodeProps = {
+        multiline: props.multiline,
+        rows: props.rows,
+        minRows: props.minRows,
+        maxRows: props.maxRows,
+        autoResize: props.autoResize,
+        wrapLines: props.wrapLines,
+        label: props.label,
+        placeholder: props.placeholder,
+        hint: props.hint,
+        color: themedOrNone('color'),
+        borderColor: themedOrNone('borderColor', themeValue('color')),
+        bg: themedOrNone('bg', theme?.background),
+        focusColor: themed('focusColor', 'cyan'),
+        errorColor: themed('errorColor', 'red'),
+        bold: props.bold,
+        italic: props.italic,
+        dim: props.dim,
+        disabled: props.disabled,
+        readonly: props.readonly,
+        _componentId: componentId,
+        _clickable: true,
+        text: state.text,
+        cursor: state.cursor,
+        scrollOffset: state.scrollOffset,
+        isFocused: state.isFocused,
+        validationError: state.validationError,
+        _injectedWidth: injectedWidth,
+        _viewportVersion: viewportState ? viewportState.version : 0,
+        _themeVersion: theme?.version ?? 0
+      };
 
-      const viewportVersion = viewportState ? viewportState.version : 0;
-
-      const themeVersion = theme?.version ?? 0;
-
-      if (
-        stateSnapshot !== lastStateSnapshot
-        || injectedWidth !== lastInjectedWidth
-        || viewportVersion !== lastViewportVersion
-        || themeVersion !== lastThemeVersion
-        || !cachedProps
-      ) {
-        lastStateSnapshot = stateSnapshot;
-        lastInjectedWidth = injectedWidth;
-        lastViewportVersion = viewportVersion;
-        lastThemeVersion = themeVersion;
-
-        // Resolve colors from theme if not provided in props
-        const effectiveFocusColor = props.focusColor || theme?.components?.textInput?.focusColor || 'cyan';
-        const effectiveErrorColor = props.errorColor || theme?.components?.textInput?.errorColor || 'red';
-        const effectiveColor = props.color !== undefined ? props.color : theme?.components?.textInput?.color;
-        const effectiveBorderColor = props.borderColor !== undefined
-          ? props.borderColor
-          : (theme?.components?.textInput?.borderColor ?? theme?.components?.textInput?.color);
-        const effectiveBg =
-          props.bg !== undefined
-            ? props.bg
-            : (theme?.components?.textInput?.bg ?? theme?.background);
-
-        // Build props object - only pass width if explicitly defined by user
-        // This allows render.js to inject computed width from layout
-        cachedProps = {
-          multiline: props.multiline,
-          rows: props.rows,
-          minRows: props.minRows,
-          maxRows: props.maxRows,
-          autoResize: props.autoResize,
-          wrapLines: props.wrapLines,
-          label: props.label,
-          placeholder: props.placeholder,
-          hint: props.hint,
-          color: effectiveColor,
-          borderColor: effectiveBorderColor,
-          bg: effectiveBg,
-          focusColor: effectiveFocusColor,
-          errorColor: effectiveErrorColor,
-          bold: props.bold,
-          italic: props.italic,
-          dim: props.dim,
-          disabled: props.disabled,
-          readonly: props.readonly,
-          _componentId: componentId,
-          _clickable: true,
-          text: state.text,
-          cursor: state.cursor,
-          scrollOffset: state.scrollOffset,
-          isFocused: state.isFocused,
-          validationError: state.validationError,
-          _injectedWidth: injectedWidth,
-          _viewportVersion: viewportVersion,
-          _themeVersion: themeVersion
-        };
-
-        // Only add width if explicitly set by user
-        if (props.width !== undefined && props.width !== null) {
-          cachedProps.width = props.width;
-        }
+      // Only pass width if explicitly set by user: render injects the layout width otherwise
+      if (props.width !== undefined && props.width !== null) {
+        nodeProps.width = props.width;
       }
 
-      return h('textinput', cachedProps);
+      return h('textinput', nodeProps);
     };
   }
 };
 
+const ASCII_REGEX = /^[\x20-\x7e]*$/;
+
 /**
- * Helper: Split text into visual lines based on width
+ * Length (code units) of the longest prefix of `text` that fits in `width` columns
+ */
+function prefixFitting(text, width, isAsciiText) {
+  if (isAsciiText) return Math.min(text.length, width);
+
+  let columns = 0;
+  for (const { segment, index } of graphemes(text)) {
+    columns += measureText(segment);
+    // Always take one character, even wider than the line, to make progress
+    if (columns > width && index > 0) return index;
+  }
+  return text.length;
+}
+
+/**
+ * Index of the character displayed at a column (end of the text when shorter)
+ */
+function indexAtColumn(text, column) {
+  let columns = 0;
+  for (const { segment, index } of graphemes(text)) {
+    columns += measureText(segment);
+    if (columns > column) return index;
+  }
+  return text.length;
+}
+
+/**
+ * Helper: Split text into visual lines based on width (columns)
  */
 function wrapTextWithIndices(text, width) {
   const visualLines = getVisualLinesArray();
-  const logicalLines = text.split('\n');
+  const maxWidth = width >= 1 ? Math.floor(width) : 1;
 
-  let globalIndex = 0;
+  let lineStart = 0;
 
-  for (let i = 0; i < logicalLines.length; i++) {
-    const line = logicalLines[i];
+  for (const line of text.split('\n')) {
+    const isAsciiText = ASCII_REGEX.test(line);
+    let offset = 0;
 
-    if (line.length === 0) {
-      visualLines.push({
-        text: '',
-        startIndex: globalIndex,
-        endIndex: globalIndex
-      });
-      globalIndex += 1;
-      continue;
-    }
+    do {
+      const remaining = offset === 0 ? line : line.slice(offset);
+      let length = prefixFitting(remaining, maxWidth, isAsciiText);
 
-    let remaining = line;
-    let lineStartIndex = globalIndex;
-
-    while (remaining.length > 0) {
-      let chunk;
-      let wrapLen;
-
-      if (remaining.length <= width) {
-        chunk = remaining;
-        wrapLen = chunk.length;
-      } else {
-        let breakPoint = width;
-        const lastSpace = remaining.lastIndexOf(' ', width);
-
-        if (lastSpace > width * 0.3) {
-          breakPoint = Math.min(lastSpace + 1, width);
+      // Break after the last space, unless the text ends or already breaks there
+      if (length < remaining.length && remaining[length] !== ' ') {
+        const lastSpace = remaining.lastIndexOf(' ', length - 1);
+        if (lastSpace >= 0 && measureText(remaining.slice(0, lastSpace)) > maxWidth * 0.3) {
+          length = lastSpace + 1;
         }
-
-        chunk = remaining.slice(0, breakPoint);
-        wrapLen = chunk.length;
       }
 
       visualLines.push({
-        text: chunk,
-        startIndex: lineStartIndex,
-        endIndex: lineStartIndex + wrapLen
+        text: remaining.slice(0, length),
+        startIndex: lineStart + offset,
+        endIndex: lineStart + offset + length
       });
+      offset += length;
+    } while (offset < line.length);
 
-      lineStartIndex += wrapLen;
-      remaining = remaining.slice(wrapLen);
-    }
-
-    globalIndex += line.length + 1;
+    lineStart += line.length + 1;
   }
 
   return visualLines;
+}
+
+/**
+ * Find the visual line holding the cursor.
+ * @returns {{ row: number, index: number }|null} index is relative to the line;
+ *   row is one past the last line when the cursor sits after a full last line
+ */
+function locateCursor(visualLines, cursor, width) {
+  for (let i = 0; i < visualLines.length; i++) {
+    const line = visualLines[i];
+    if (cursor < line.startIndex || cursor > line.endIndex) continue;
+
+    if (cursor === line.endIndex && measureText(line.text) >= width) {
+      if (i < visualLines.length - 1) continue;
+      return { row: i + 1, index: 0 };
+    }
+    return { row: i, index: cursor - line.startIndex };
+  }
+  return null;
 }
 
 /**
@@ -640,7 +611,7 @@ export function renderTextInput(props) {
 
   // Determine effective width: explicit width takes precedence, then injected, fallback to 40
   const effectiveWidth = width !== undefined && width !== null
-    ? width
+    ? Math.max(1, width)
     : (_injectedWidth !== undefined && _injectedWidth !== null ? Math.max(1, _injectedWidth - 2) : 40);
 
   const lines = [];
@@ -674,28 +645,8 @@ export function renderTextInput(props) {
   const visualLines = wrapTextWithIndices(text, effectiveWidth);
 
   // Calculate cursor visual position
-  let cursorRow = -1;
-  let cursorCol = -1;
-
-  for (let i = 0; i < visualLines.length; i++) {
-    const line = visualLines[i];
-    if (cursor >= line.startIndex && cursor <= line.endIndex) {
-      const isFullLine = line.text.length >= effectiveWidth;
-
-      if (cursor === line.endIndex && isFullLine && i < visualLines.length - 1) {
-        continue;
-      }
-
-      if (cursor === line.endIndex && isFullLine && i === visualLines.length - 1) {
-        cursorRow = i + 1;
-        cursorCol = 0;
-      } else {
-        cursorRow = i;
-        cursorCol = cursor - line.startIndex;
-      }
-      break;
-    }
-  }
+  const cursorPosition = locateCursor(visualLines, cursor, effectiveWidth);
+  const cursorRow = cursorPosition ? cursorPosition.row : -1;
 
   // Calculate Effective Rows
   let effectiveRows = rows;
@@ -716,27 +667,23 @@ export function renderTextInput(props) {
     const rowIndex = scrollOffset + i;
 
     let content = rowIndex < visualLines.length ? visualLines[rowIndex].text : '';
-    const paddedContent = content.padEnd(effectiveWidth);
+    const padding = getSpaces(Math.max(0, effectiveWidth - measureText(content)));
+    const showPlaceholder = text.length === 0 && placeholder && rowIndex === 0;
     let innerContent;
 
     if (isFocused && !disabled && rowIndex === cursorRow) {
-      const c = Math.min(cursorCol, effectiveWidth - 1);
+      const line = showPlaceholder ? padLabelToWidth(placeholder, effectiveWidth) : content + padding;
+      const start = Math.min(cursorPosition.index, previousGrapheme(line, line.length));
+      const end = nextGrapheme(line, start);
+      const restStyle = showPlaceholder ? contentStyle.dim : contentStyle;
 
-      if (text.length === 0 && placeholder && rowIndex === 0) {
-        innerContent = focusStyle.inverse(placeholder[0] || ' ') +
-          contentStyle.dim(placeholder.slice(1).padEnd(effectiveWidth - 1));
-      } else {
-        const char = paddedContent[c] || ' ';
-        const before = paddedContent.slice(0, c);
-        const after = paddedContent.slice(c + 1);
-        innerContent = contentStyle(before) +
-          focusStyle.inverse(char) +
-          contentStyle(after);
-      }
-    } else if (text.length === 0 && placeholder && rowIndex === 0) {
-      innerContent = contentStyle.dim(placeholder.padEnd(effectiveWidth));
+      innerContent = restStyle(line.slice(0, start)) +
+        focusStyle.inverse(line.slice(start, end) || ' ') +
+        restStyle(line.slice(end));
+    } else if (showPlaceholder) {
+      innerContent = contentStyle.dim(padLabelToWidth(placeholder, effectiveWidth));
     } else {
-      innerContent = contentStyle(paddedContent);
+      innerContent = contentStyle(content + padding);
     }
 
     // Build full line with bg wrapper for uniform background
@@ -779,20 +726,14 @@ export function renderTextInput(props) {
  */
 class TextInputRenderHandler extends RenderHandler {
   render(ctx) {
-    const { node } = ctx;
     const width = ctx.getEffectiveWidth();
 
-    if (width !== null) {
-      node.props.width = Math.max(1, width - 2);
-    }
+    // The width prop is the content width; widths coming from the layout include
+    // both borders
+    const isContentWidth = ctx.imposedWidth === undefined && resolveDimension(ctx.props.width) !== undefined;
+    const contentWidth = width === null || isContentWidth ? width : Math.max(1, width - 2);
 
-    const output = renderTextInput(ctx.props);
-
-    if (width !== null) {
-      delete node.props.width;
-    }
-
-    return output;
+    return renderTextInput(ctx.getSizedProps(contentWidth));
   }
 }
 
