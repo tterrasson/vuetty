@@ -37,8 +37,8 @@ export function serializeNodeTree(node, depth = 0, maxDepth = 5) {
   // Include layout metrics if available
   if (node.cachedLayoutMetrics) {
     serialized.layout = {
-      x: node.cachedLayoutMetrics.left || 0,
-      y: node.cachedLayoutMetrics.top || 0,
+      x: node.cachedLayoutMetrics.x || 0,
+      y: node.cachedLayoutMetrics.y || 0,
       width: node.cachedLayoutMetrics.width || 0,
       height: node.cachedLayoutMetrics.height || 0
     };

@@ -191,17 +191,6 @@ export class DebugServer {
   }
 
   /**
-   * Set up Vue error and warning handlers
-   */
-  interceptVueWarnings(app) {
-    if (!this.consoleInterceptor) {
-      return;
-    }
-
-    this.consoleInterceptor.interceptVueWarnings(app);
-  }
-
-  /**
    * Capture render completion with throttled tree serialization
    */
   captureRenderComplete({ duration, outputLength, rootContainer }) {

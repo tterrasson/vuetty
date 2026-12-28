@@ -4,10 +4,22 @@ import { parseKey, parseMouseEvent, KEY_TAB, KEY_CTRL_C } from '@utils/keyParser
 
 const BP_START = '\x1b[200~';
 const BP_END = '\x1b[201~';
-const BP_START_LEN = BP_START.length;
 const BP_END_LEN = BP_END.length;
 const ENABLE_BRACKETED_PASTE = '\x1b[?2004h';
 const DISABLE_BRACKETED_PASTE = '\x1b[?2004l';
+
+// Maximum paste size kept in memory (characters); the excess is dropped
+export const MAX_PASTE_LENGTH = 1_000_000;
+
+// How long a lone ESC waits for the rest of an escape sequence (ms).
+// Over SSH/tmux, "\x1b[A" may arrive in several chunks.
+export const ESCAPE_TIMEOUT = 25;
+
+// Longest escape sequence waited for; anything longer is garbage
+const MAX_SEQUENCE_LENGTH = 64;
+
+// A chunk made only of Ctrl+C / Ctrl+D is a key press, not pasted content
+const PASTE_ABORT_REGEX = /^[\x03\x04]+$/;
 
 /**
  * InputManager - Centralized keyboard input handling for TUI
@@ -31,6 +43,9 @@ export class InputManager {
 
     this.handleData = this.handleData.bind(this);
     this.buffer = '';
+    this.disableCount = 0; // tells a running handleData() that its input was dropped
+    this.escapeTimer = null;
+    this.pasteCarry = ''; // end of a paste chunk that may be the start of BP_END
     this.pasteBuffer = null; // null = not in paste mode, string = accumulating bracketed paste
   }
 
@@ -72,12 +87,22 @@ export class InputManager {
       process.stdin.setRawMode(false);
     }
 
+    this.clearEscapeTimer();
+    this.buffer = '';
+    this.pasteCarry = '';
     this.pasteBuffer = null;
+    this.disableCount++;
     this.enabled = false;
   }
 
   /**
    * Register a component to receive keyboard input
+   *
+   * @param {string} id
+   * @param {Function} handler - (parsedKey) => boolean. Return true when the key
+   *   is consumed, false to pass it on to the global shortcuts (the handlers
+   *   registered with `focusable: false`).
+   * @param {Object} [options] - pasteHandler, disabled, focusable
    */
   registerComponent(id, handler, options = {}) {
     this.components.set(id, {
@@ -253,36 +278,85 @@ export class InputManager {
   }
 
   /**
-   * Handle raw data from stdin
+   * Accumulate paste content up to MAX_PASTE_LENGTH.
+   * Past the limit we stay in paste mode: leaving it would replay the rest
+   * of the paste as key presses.
    */
-  handleData(data) {
-    if (this.pasteBuffer !== null) {
-      const endIdx = data.indexOf(BP_END);
-      if (endIdx !== -1) {
-        this.pasteBuffer += data.slice(0, endIdx);
-        const full = this.pasteBuffer;
-        this.pasteBuffer = null;
-        this.handlePaste(full);
-        const tail = data.slice(endIdx + BP_END_LEN);
-        if (tail.length > 0) this.handleData(tail);
-      } else {
-        this.pasteBuffer += data;
-      }
+  appendPaste(text) {
+    this.pasteBuffer = (this.pasteBuffer ?? '') +
+      text.slice(0, Math.max(0, MAX_PASTE_LENGTH - (this.pasteBuffer?.length ?? 0)));
+  }
+
+  /**
+   * Leave paste mode and dispatch what was accumulated
+   */
+  finishPaste() {
+    const text = this.pasteBuffer;
+    this.pasteBuffer = null;
+    this.handlePaste(text);
+  }
+
+  /**
+   * Handle raw data received in paste mode
+   */
+  handlePasteData(data) {
+    const content = this.pasteCarry + data;
+    this.pasteCarry = '';
+
+    const endIdx = content.indexOf(BP_END);
+    if (endIdx !== -1) {
+      const disableCount = this.disableCount;
+      this.appendPaste(content.slice(0, endIdx));
+      this.finishPaste();
+      if (this.disableCount !== disableCount) return;
+      const tail = content.slice(endIdx + BP_END_LEN);
+      if (tail.length > 0) this.handleData(tail);
       return;
     }
 
-    const startIdx = data.indexOf(BP_START);
-    if (startIdx !== -1) {
-      if (startIdx > 0) this.handleData(data.slice(0, startIdx));
-      const after = data.slice(startIdx + BP_START_LEN);
-      const endIdx = after.indexOf(BP_END);
-      if (endIdx !== -1) {
-        this.handlePaste(after.slice(0, endIdx));
-        const tail = after.slice(endIdx + BP_END_LEN);
-        if (tail.length > 0) this.handleData(tail);
-      } else {
-        this.pasteBuffer = after;
-      }
+    if (PASTE_ABORT_REGEX.test(data)) {
+      // The end marker never came: drop the paste so the user can still quit
+      this.pasteBuffer = null;
+      this.handleData(data);
+      return;
+    }
+
+    // The end marker may be split between two chunks
+    let carryLength = Math.min(content.length, BP_END_LEN - 1);
+    while (carryLength > 0 && !BP_END.startsWith(content.slice(-carryLength))) carryLength--;
+
+    const end = content.length - carryLength;
+    this.pasteCarry = content.slice(end);
+    this.appendPaste(content.slice(0, end));
+  }
+
+  clearEscapeTimer() {
+    if (this.escapeTimer !== null) {
+      clearTimeout(this.escapeTimer);
+      this.escapeTimer = null;
+    }
+  }
+
+  /**
+   * Emit the pending ESC as a key press if nothing completes it
+   */
+  scheduleEscape() {
+    this.escapeTimer = setTimeout(() => {
+      this.escapeTimer = null;
+      if (this.buffer !== '\x1b') return;
+      this.buffer = '';
+      this.handleKeyPress('\x1b');
+    }, ESCAPE_TIMEOUT);
+  }
+
+  /**
+   * Handle raw data from stdin
+   */
+  handleData(data) {
+    this.clearEscapeTimer();
+
+    if (this.pasteBuffer !== null) {
+      this.handlePasteData(data);
       return;
     }
 
@@ -292,6 +366,7 @@ export class InputManager {
       // Check for ANSI escape sequence
       if (this.buffer.startsWith('\x1b')) {
         let sequenceEnd = -1;
+        let invalidAt = -1;
 
         // SGR mouse format: \x1b[<button;x;y;M or m
         if (this.buffer.startsWith('\x1b[<')) {
@@ -303,6 +378,7 @@ export class InputManager {
             continue;
           } else if (this.buffer.match(/^\x1b\[<[\d;]*$/)) {
             // Incomplete mouse sequence
+            if (this.buffer.length > MAX_SEQUENCE_LENGTH) this.buffer = '';
             break;
           }
         }
@@ -320,29 +396,62 @@ export class InputManager {
         if (this.buffer.length >= 2 && this.buffer[1] === '[') {
           for (let i = 2; i < this.buffer.length; i++) {
             const code = this.buffer.charCodeAt(i);
+            // Not part of a sequence: drop what precedes and resume from here
+            if (code < 0x20 || code > 0x7e) {
+              invalidAt = i;
+              break;
+            }
             if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 126) {
               sequenceEnd = i + 1;
               break;
             }
           }
+        } else if (this.buffer[1] === '\x1b') {
+          // Escape pressed right before another sequence
+          sequenceEnd = 1;
         } else if (this.buffer.length >= 2) {
           sequenceEnd = 2;
+        }
+
+        if (invalidAt > 0) {
+          this.buffer = this.buffer.slice(invalidAt);
+          continue;
         }
 
         if (sequenceEnd > 0) {
           const sequence = this.buffer.slice(0, sequenceEnd);
           this.buffer = this.buffer.slice(sequenceEnd);
+
+          if (sequence === BP_START) {
+            const rest = this.buffer;
+            this.buffer = '';
+            this.pasteBuffer = '';
+            if (rest.length > 0) this.handlePasteData(rest);
+            return;
+          }
+
           this.handleKeyPress(sequence);
         } else if (this.buffer.length === 1) {
-          this.buffer = '';
-          this.handleKeyPress('\x1b');
+          this.scheduleEscape();
+          break;
         } else {
+          if (this.buffer.length > MAX_SEQUENCE_LENGTH) this.buffer = '';
           break;
         }
       } else {
-        const char = this.buffer[0];
-        this.buffer = this.buffer.slice(1);
-        this.handleKeyPress(char);
+        // Everything up to the next escape sequence is plain characters
+        const escapeIndex = this.buffer.indexOf('\x1b');
+        const end = escapeIndex === -1 ? this.buffer.length : escapeIndex;
+        const plain = this.buffer.slice(0, end);
+        this.buffer = this.buffer.slice(end);
+
+        // Iterates by code point: an emoji is two code units
+        const disableCount = this.disableCount;
+        for (const char of plain) {
+          this.handleKeyPress(char);
+          // A key handler disabled the input: the rest was typed for nobody
+          if (this.disableCount !== disableCount) return;
+        }
       }
     }
   }

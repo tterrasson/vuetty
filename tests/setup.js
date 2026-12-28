@@ -33,6 +33,9 @@ console.error = (...args) => {
 };
 
 
+// Test files may read chalk.level while loading, before any beforeEach runs
+chalk.level = 3;
+
 // Mock process.stdout for terminal operations
 let originalStdout;
 let mockStdoutData = [];

@@ -5,7 +5,7 @@
  * Note: This file uses isolated mocks to avoid conflicts with other tests
  */
 
-import { test, expect, describe, beforeEach, afterEach, mock } from 'bun:test';
+import { test, expect, describe, beforeEach, afterEach, jest, mock } from 'bun:test';
 import { Vuetty } from '../../src/core/vuetty.js';
 
 // Store original process.stdout
@@ -89,7 +89,7 @@ describe('Vuetty - Constructor and Initialization', () => {
     vuetty = new Vuetty();
 
     expect(vuetty.clickMap).toBeDefined();
-    expect(vuetty.clickHandlers).toBeInstanceOf(Map);
+    expect(vuetty.clickRouter.handlers).toBeInstanceOf(Map);
   });
 
   test('initializes with null app and renderer', () => {
@@ -129,7 +129,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.contentHeight = 100;
     vuetty.viewport.terminalHeight = 24;
 
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
     expect(vuetty.viewport.maxScrollOffset).toBe(76); // 100 - 24
   });
@@ -138,7 +138,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.contentHeight = 10;
     vuetty.viewport.terminalHeight = 24;
 
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
     expect(vuetty.viewport.maxScrollOffset).toBe(0);
   });
@@ -147,7 +147,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.scrollOffset = -10;
     vuetty.viewport.maxScrollOffset = 50;
 
-    vuetty.clampScrollOffset();
+    vuetty.viewportController.clampScrollOffset();
 
     expect(vuetty.viewport.scrollOffset).toBe(0);
   });
@@ -156,7 +156,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.scrollOffset = 100;
     vuetty.viewport.maxScrollOffset = 50;
 
-    vuetty.clampScrollOffset();
+    vuetty.viewportController.clampScrollOffset();
 
     expect(vuetty.viewport.scrollOffset).toBe(50);
   });
@@ -165,7 +165,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.scrollOffset = 25;
     vuetty.viewport.maxScrollOffset = 50;
 
-    vuetty.clampScrollOffset();
+    vuetty.viewportController.clampScrollOffset();
 
     expect(vuetty.viewport.scrollOffset).toBe(25);
   });
@@ -174,14 +174,14 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.scrollOffset = 50;
     vuetty.viewport.maxScrollOffset = 50;
 
-    expect(vuetty.isAtBottom()).toBe(true);
+    expect(vuetty.viewportController.isAtBottom()).toBe(true);
   });
 
   test('isAtBottom returns false when not at bottom', () => {
     vuetty.viewport.scrollOffset = 25;
     vuetty.viewport.maxScrollOffset = 50;
 
-    expect(vuetty.isAtBottom()).toBe(false);
+    expect(vuetty.viewportController.isAtBottom()).toBe(false);
   });
 
   test('shouldShowScrollIndicator returns true when content exceeds viewport', () => {
@@ -189,7 +189,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.contentHeight = 100;
     vuetty.viewport.scrollIndicatorMode = 'reserved';
 
-    expect(vuetty.shouldShowScrollIndicator()).toBe(true);
+    expect(vuetty.viewportController.shouldShowScrollIndicator()).toBe(true);
   });
 
   test('shouldShowScrollIndicator returns false when content fits', () => {
@@ -197,7 +197,7 @@ describe('Vuetty - Viewport Calculations', () => {
     vuetty.viewport.contentHeight = 20;
     vuetty.viewport.scrollIndicatorMode = 'reserved';
 
-    expect(vuetty.shouldShowScrollIndicator()).toBe(false);
+    expect(vuetty.viewportController.shouldShowScrollIndicator()).toBe(false);
   });
 });
 
@@ -219,10 +219,10 @@ describe('Vuetty - Cleanup Handlers', () => {
     vuetty = null;
   });
 
-  test('setupCleanupHandlers registers one listener per signal', () => {
+  test('watchSignals registers one listener per signal', () => {
     const before = listenerCounts();
 
-    vuetty.setupCleanupHandlers();
+    vuetty.terminal.watchSignals();
 
     const after = listenerCounts();
     for (const signal of SIGNALS) {
@@ -230,10 +230,10 @@ describe('Vuetty - Cleanup Handlers', () => {
     }
   });
 
-  test('unmount removes all handlers registered by setupCleanupHandlers', () => {
+  test('unmount removes all handlers registered by watchSignals', () => {
     const before = listenerCounts();
 
-    vuetty.setupCleanupHandlers();
+    vuetty.terminal.watchSignals();
     vuetty.unmount();
 
     const after = listenerCounts();
@@ -246,7 +246,7 @@ describe('Vuetty - Cleanup Handlers', () => {
     const before = listenerCounts();
 
     for (let i = 0; i < 3; i++) {
-      vuetty.setupCleanupHandlers();
+      vuetty.terminal.watchSignals();
       vuetty.unmount();
     }
 
@@ -266,7 +266,7 @@ describe('Vuetty - Scrolling', () => {
     vuetty.viewport.terminalHeight = 24;
     vuetty.viewport.contentHeight = 100;
     vuetty.viewport.scrollOffset = 0;
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
     // Mock render methods
     vuetty.render = mock(() => {});
@@ -274,9 +274,7 @@ describe('Vuetty - Scrolling', () => {
   });
 
   afterEach(() => {
-    if (vuetty.pendingScrollRender) {
-      clearTimeout(vuetty.pendingScrollRender);
-    }
+    vuetty.viewportController.cancelPendingScroll();
     vuetty = null;
     Object.defineProperty(process, 'stdout', { value: originalStdout, writable: true });
   });
@@ -386,8 +384,8 @@ describe('Vuetty - Click Handlers', () => {
 
     vuetty.registerClickHandler('btn1', handler);
 
-    expect(vuetty.clickHandlers.has('btn1')).toBe(true);
-    expect(vuetty.clickHandlers.get('btn1')).toBe(handler);
+    expect(vuetty.clickRouter.handlers.has('btn1')).toBe(true);
+    expect(vuetty.clickRouter.handlers.get('btn1')).toBe(handler);
   });
 
   test('unregisterClickHandler removes handler', () => {
@@ -396,7 +394,7 @@ describe('Vuetty - Click Handlers', () => {
 
     vuetty.unregisterClickHandler('btn1');
 
-    expect(vuetty.clickHandlers.has('btn1')).toBe(false);
+    expect(vuetty.clickRouter.handlers.has('btn1')).toBe(false);
   });
 
   test('multiple handlers can be registered', () => {
@@ -406,23 +404,23 @@ describe('Vuetty - Click Handlers', () => {
     vuetty.registerClickHandler('btn1', handler1);
     vuetty.registerClickHandler('btn2', handler2);
 
-    expect(vuetty.clickHandlers.size).toBe(2);
-    expect(vuetty.clickHandlers.get('btn1')).toBe(handler1);
-    expect(vuetty.clickHandlers.get('btn2')).toBe(handler2);
+    expect(vuetty.clickRouter.handlers.size).toBe(2);
+    expect(vuetty.clickRouter.handlers.get('btn1')).toBe(handler1);
+    expect(vuetty.clickRouter.handlers.get('btn2')).toBe(handler2);
   });
 
-  test('dispatchMouseToComponent sends wheel events to the component under the pointer', () => {
+  test('dispatch sends wheel events to the component under the pointer', () => {
     const handler = mock(() => true);
-    vuetty.clickMap = {
+    vuetty.clickRouter.clickMap = {
       isDirty: false,
-      hitTest: mock(() => 'virtual-list')
+      hitTestAll: mock(() => ['virtual-list'])
     };
     vuetty.inputManager.onInputChange = mock(() => {});
     vuetty.registerClickHandler('virtual-list', handler);
 
     const event = { action: 'wheel_down', x: 4, y: 2 };
 
-    expect(vuetty.dispatchMouseToComponent(4, 2, event)).toBe(true);
+    expect(vuetty.clickRouter.dispatch(event)).toBe(true);
     expect(handler).toHaveBeenCalledWith(event);
     expect(vuetty.inputManager.onInputChange).toHaveBeenCalled();
   });
@@ -432,19 +430,19 @@ describe('Vuetty - Click Handlers', () => {
     vuetty.viewport.mouseWheelScrollLines = 3;
     vuetty.scrollDown = mock(() => {});
     vuetty.inputManager.onInputChange = mock(() => {});
-    vuetty.clickMap = {
+    vuetty.clickRouter.clickMap = {
       isDirty: false,
-      hitTest: mock(() => 'virtual-list')
+      hitTestAll: mock(() => ['virtual-list'])
     };
     vuetty.registerClickHandler('virtual-list', mock(() => true));
 
-    expect(vuetty.handleViewportMouse({ action: 'wheel_down', x: 4, y: 2 })).toBe(true);
+    expect(vuetty.inputDispatcher.handleMouse({ action: 'wheel_down', x: 4, y: 2 })).toBe(true);
     expect(vuetty.scrollDown).not.toHaveBeenCalled();
     expect(vuetty.inputManager.onInputChange).toHaveBeenCalled();
 
-    vuetty.clickMap.hitTest = mock(() => null);
+    vuetty.clickMap.hitTestAll = mock(() => []);
 
-    expect(vuetty.handleViewportMouse({ action: 'wheel_down', x: 40, y: 20 })).toBe(true);
+    expect(vuetty.inputDispatcher.handleMouse({ action: 'wheel_down', x: 40, y: 20 })).toBe(true);
     expect(vuetty.scrollDown).toHaveBeenCalledWith(3);
   });
 });
@@ -544,16 +542,16 @@ describe('Vuetty - Output Management', () => {
 
     vuetty.handleUpdate(output);
 
-    expect(vuetty.currentOutput).toBe(output);
+    expect(vuetty.getOutput()).toBe(output);
   });
 
   test('handleUpdate invalidates visible lines cache', () => {
     vuetty.render = mock(() => {});
-    vuetty.visibleLinesCache.output = 'old';
+    vuetty.viewportController.visibleLinesCache.output = 'old';
 
     vuetty.handleUpdate('new output');
 
-    expect(vuetty.visibleLinesCache.output).toBeNull();
+    expect(vuetty.viewportController.visibleLinesCache.output).toBeNull();
   });
 
   test('handleUpdate calls render', () => {
@@ -565,7 +563,7 @@ describe('Vuetty - Output Management', () => {
   });
 
   test('getOutput returns current output', () => {
-    vuetty.currentOutput = 'Test output';
+    vuetty.viewportController.setOutput('Test output');
 
     expect(vuetty.getOutput()).toBe('Test output');
   });
@@ -589,9 +587,9 @@ describe('Vuetty - Scroll Indicator', () => {
 
   test('getScrollIndicator shows top position', () => {
     vuetty.viewport.scrollOffset = 0;
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
-    const indicator = vuetty.getScrollIndicator();
+    const indicator = vuetty.viewportController.getScrollIndicator();
 
     expect(indicator).toContain('[Top]');
     expect(indicator).toContain('1-24 of 100');
@@ -599,9 +597,9 @@ describe('Vuetty - Scroll Indicator', () => {
 
   test('getScrollIndicator shows bottom position', () => {
     vuetty.viewport.scrollOffset = 76; // 100 - 24
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
-    const indicator = vuetty.getScrollIndicator();
+    const indicator = vuetty.viewportController.getScrollIndicator();
 
     expect(indicator).toContain('[Bottom]');
     expect(indicator).toContain('77-100 of 100');
@@ -609,9 +607,9 @@ describe('Vuetty - Scroll Indicator', () => {
 
   test('getScrollIndicator shows middle position with percentage', () => {
     vuetty.viewport.scrollOffset = 38; // ~50%
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
-    const indicator = vuetty.getScrollIndicator();
+    const indicator = vuetty.viewportController.getScrollIndicator();
 
     expect(indicator).toContain('%');
     expect(indicator).toContain('39-62 of 100');
@@ -620,7 +618,7 @@ describe('Vuetty - Scroll Indicator', () => {
   test('getScrollIndicator shows scroll mode indicator', () => {
     vuetty.viewport.mouseTrackingEnabled = true;
 
-    const indicator = vuetty.getScrollIndicator();
+    const indicator = vuetty.viewportController.getScrollIndicator();
 
     expect(indicator).toContain('[Scroll]');
     expect(indicator).toContain('(Alt+M)');
@@ -629,7 +627,7 @@ describe('Vuetty - Scroll Indicator', () => {
   test('getScrollIndicator shows select mode indicator', () => {
     vuetty.viewport.mouseTrackingEnabled = false;
 
-    const indicator = vuetty.getScrollIndicator();
+    const indicator = vuetty.viewportController.getScrollIndicator();
 
     expect(indicator).toContain('[Select]');
     expect(indicator).toContain('(Alt+M)');
@@ -638,9 +636,9 @@ describe('Vuetty - Scroll Indicator', () => {
   test('getScrollIndicator handles content equals viewport', () => {
     vuetty.viewport.contentHeight = 24;
     vuetty.viewport.scrollOffset = 0;
-    vuetty.updateMaxScrollOffset();
+    vuetty.viewportController.updateMaxScrollOffset();
 
-    const indicator = vuetty.getScrollIndicator();
+    const indicator = vuetty.viewportController.getScrollIndicator();
 
     expect(indicator).toContain('1-24 of 24');
     expect(indicator).not.toContain('[Top]');
@@ -656,31 +654,37 @@ describe('Vuetty - Resize Handling', () => {
     vuetty = new Vuetty();
     vuetty.logUpdate = { clear: mock(() => {}) };
     vuetty.layoutEngine = { invalidateLayout: mock(() => {}) };
-    vuetty.clickMap = { invalidate: mock(() => {}) };
+    vuetty.clickRouter.clickMap = { invalidate: mock(() => {}) };
     vuetty.renderer = { forceUpdate: mock(() => {}) };
   });
 
   afterEach(() => {
-    if (vuetty.resizeTimeout) {
-      clearTimeout(vuetty.resizeTimeout);
-    }
+    vuetty.terminal.cancelPendingResize();
     vuetty = null;
     Object.defineProperty(process, 'stdout', { value: originalStdout, writable: true });
   });
 
-  test('handleResize debounces multiple calls', (done) => {
-    vuetty.performResize = mock(() => {});
+  test('handleResize debounces multiple calls', () => {
+    jest.useFakeTimers();
+    try {
+      vuetty.performResize = mock(() => {});
 
-    vuetty.handleResize();
-    vuetty.handleResize();
-    vuetty.handleResize();
+      vuetty.terminal.handleResize();
+      vuetty.terminal.handleResize();
+      vuetty.terminal.handleResize();
 
-    // Should only call performResize once after debounce
-    // Note: debounce is 100ms during rapid resize, so we wait 150ms
-    setTimeout(() => {
+      // Debounce is 100ms during rapid resize
+      jest.advanceTimersByTime(99);
+      expect(vuetty.performResize).not.toHaveBeenCalled();
+
+      jest.advanceTimersByTime(1);
       expect(vuetty.performResize).toHaveBeenCalledTimes(1);
-      done();
-    }, 150);
+
+      jest.advanceTimersByTime(500);
+      expect(vuetty.performResize).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('performResize updates viewport dimensions', () => {
@@ -741,7 +745,7 @@ describe('Vuetty - Terminal Write Batching', () => {
     process.removeListener = originalProcessRemoveListener;
   });
 
-  test('setupCleanupHandlers cleanup writes terminal restore codes in one write', () => {
+  test('watchSignals cleanup writes terminal restore codes in one write', () => {
     const write = mock(() => true);
     Object.defineProperty(process, 'stdout', {
       value: { ...mockStdout, write },
@@ -751,8 +755,8 @@ describe('Vuetty - Terminal Write Batching', () => {
     process.on = mock(() => process);
     vuetty = new Vuetty();
 
-    vuetty.setupCleanupHandlers();
-    vuetty.cleanupHandler();
+    vuetty.terminal.watchSignals();
+    vuetty.terminal.restore();
 
     expect(process.stdout.write).toHaveBeenCalledTimes(1);
     expect(process.stdout.write.mock.calls[0][0]).toContain('\x1b[?25h\x1b[?1049l');
@@ -770,7 +774,7 @@ describe('Vuetty - Terminal Write Batching', () => {
     vuetty.inputManager.clear = mock(() => {});
     vuetty.logUpdate = { done: mock(() => {}), clear: mock(() => {}) };
     vuetty.layoutEngine = { clearCache: mock(() => {}) };
-    vuetty.clickMap = { clear: mock(() => {}) };
+    vuetty.clickRouter.clickMap = { clear: mock(() => {}) };
     vuetty.viewport.mouseTrackingEnabled = true;
 
     vuetty.unmount();
@@ -805,7 +809,7 @@ describe('Vuetty - External App Handoff', () => {
     vuetty = new Vuetty();
     vuetty.logUpdate = { clear: mock(() => {}) };
     vuetty.renderer = { forceUpdate: mock(() => {}) };
-    vuetty.resizeHandler = mock(() => {});
+    vuetty.terminal.watchResize();
 
     vuetty.inputManager.enabled = true;
     vuetty.inputManager.disable = mock(() => {
@@ -815,7 +819,7 @@ describe('Vuetty - External App Handoff', () => {
       vuetty.inputManager.enabled = true;
     });
 
-    vuetty.externalProcessRunner = mock(() => ({ status: 0 }));
+    vuetty.terminal.externalProcessRunner = mock(() => ({ status: 0 }));
   });
 
   afterEach(() => {
@@ -829,7 +833,7 @@ describe('Vuetty - External App Handoff', () => {
     const result = vuetty.runExternalApp('vi', ['test.txt']);
 
     expect(result.status).toBe(0);
-    expect(vuetty.externalProcessRunner).toHaveBeenCalledWith(
+    expect(vuetty.terminal.externalProcessRunner).toHaveBeenCalledWith(
       'vi',
       ['test.txt'],
       expect.objectContaining({ stdio: 'inherit' })
@@ -838,8 +842,8 @@ describe('Vuetty - External App Handoff', () => {
     expect(vuetty.inputManager.enable).toHaveBeenCalledTimes(1);
     expect(vuetty.logUpdate.clear).toHaveBeenCalledTimes(1);
     expect(vuetty.renderer.forceUpdate).toHaveBeenCalledTimes(1);
-    expect(processRemoveListenerMock).toHaveBeenCalledWith('SIGWINCH', vuetty.resizeHandler);
-    expect(processOnMock).toHaveBeenCalledWith('SIGWINCH', vuetty.resizeHandler);
+    expect(processRemoveListenerMock).toHaveBeenCalledWith('SIGWINCH', vuetty.terminal.handleResize);
+    expect(processOnMock).toHaveBeenCalledWith('SIGWINCH', vuetty.terminal.handleResize);
 
     const writes = process.stdout.write.mock.calls.map(([chunk]) => chunk).join('');
     expect(writes).toContain('\x1b[?2026h'); // sync start
@@ -852,7 +856,7 @@ describe('Vuetty - External App Handoff', () => {
   });
 
   test('runExternalApp restores terminal state even when command fails', () => {
-    vuetty.externalProcessRunner = mock(() => {
+    vuetty.terminal.externalProcessRunner = mock(() => {
       throw new Error('spawn failed');
     });
 
@@ -868,7 +872,7 @@ describe('Vuetty - External App Handoff', () => {
   test('runExternalApp accepts options as second argument', () => {
     vuetty.runExternalApp('vi', { cwd: '/tmp' });
 
-    expect(vuetty.externalProcessRunner).toHaveBeenCalledWith(
+    expect(vuetty.terminal.externalProcessRunner).toHaveBeenCalledWith(
       'vi',
       [],
       expect.objectContaining({
@@ -890,6 +894,6 @@ describe('Vuetty - External App Handoff', () => {
     vuetty.logUpdate = null;
 
     expect(() => vuetty.runExternalApp('vi')).toThrow('requires a mounted Vuetty instance');
-    expect(vuetty.externalProcessRunner).not.toHaveBeenCalled();
+    expect(vuetty.terminal.externalProcessRunner).not.toHaveBeenCalled();
   });
 });

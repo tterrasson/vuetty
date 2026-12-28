@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
-import { InputManager } from '../../src/core/inputManager.js';
+import { InputManager, MAX_PASTE_LENGTH, ESCAPE_TIMEOUT } from '../../src/core/inputManager.js';
 
 const STDIN_KEYS = [
   'isTTY',
@@ -22,6 +22,8 @@ function setStdinProp(key, value) {
     process.stdin[key] = value;
   }
 }
+
+const escapeDelay = () => new Promise(resolve => setTimeout(resolve, ESCAPE_TIMEOUT + 15));
 
 describe('InputManager integration behavior', () => {
   const originalDescriptors = {};
@@ -150,11 +152,13 @@ describe('InputManager integration behavior', () => {
     expect(manager.handleKeyPress).toHaveBeenCalledWith('\x1b[1;2A');
   });
 
-  test('handleData handles lone and incomplete ESC sequences safely', () => {
+  test('handleData handles lone and incomplete ESC sequences safely', async () => {
     const manager = new InputManager();
     manager.handleKeyPress = mock(() => {});
 
     manager.handleData('\x1b');
+    expect(manager.handleKeyPress).not.toHaveBeenCalled();
+    await escapeDelay();
     expect(manager.handleKeyPress).toHaveBeenCalledWith('\x1b');
 
     manager.handleKeyPress.mockClear();
@@ -328,5 +332,134 @@ describe('InputManager integration behavior', () => {
     const charKeys = keyHandler.mock.calls.map(c => c[0].char);
     expect(charKeys).toContain('a');
     expect(charKeys).toContain('b');
+  });
+
+  for (const [name, code] of [['Ctrl+C', '\x03'], ['Ctrl+D', '\x04']]) {
+    test(`bracketed paste: ${name} leaves an unterminated paste`, () => {
+      const pasteHandler = mock(() => {});
+      const keyHandler = mock(() => true);
+      const onExit = mock(() => {});
+      const manager = new InputManager({ onExit });
+      manager.registerComponent('c', keyHandler, { pasteHandler });
+
+      manager.handleData('\x1b[200~never ending');
+      manager.handleData(code);
+
+      expect(manager.pasteBuffer).toBeNull();
+      expect(pasteHandler).not.toHaveBeenCalled();
+      expect(onExit).toHaveBeenCalledTimes(code === '\x03' ? 1 : 0);
+
+      manager.handleData('a');
+      expect(keyHandler.mock.calls.at(-1)[0].char).toBe('a');
+    });
+  }
+
+  test('bracketed paste: drops content over the limit without replaying it as keys', () => {
+    const pasteHandler = mock(() => {});
+    const keyHandler = mock(() => true);
+    const manager = new InputManager();
+    manager.registerComponent('c', keyHandler, { pasteHandler });
+
+    manager.handleData('\x1b[200~' + 'x'.repeat(MAX_PASTE_LENGTH - 1));
+    manager.handleData('yyy');
+    manager.handleData('zzz\x1b[201~');
+
+    expect(keyHandler).not.toHaveBeenCalled();
+    const pasted = pasteHandler.mock.calls[0][0];
+    expect(pasted).toHaveLength(MAX_PASTE_LENGTH);
+    expect(pasted.endsWith('xy')).toBe(true);
+  });
+
+  test('escape sequences split at any point are a single key press', async () => {
+    const sequence = '\x1b[1;2A';
+    for (let i = 1; i < sequence.length; i++) {
+      const manager = new InputManager();
+      manager.handleKeyPress = mock(() => {});
+
+      manager.handleData(sequence.slice(0, i));
+      manager.handleData(sequence.slice(i));
+
+      expect(manager.handleKeyPress.mock.calls).toEqual([[sequence]]);
+    }
+  });
+
+  test('Escape right before an arrow keeps both keys', () => {
+    const manager = new InputManager();
+    manager.handleKeyPress = mock(() => {});
+
+    manager.handleData('\x1b\x1b[A');
+
+    expect(manager.handleKeyPress.mock.calls).toEqual([['\x1b'], ['\x1b[A']]);
+  });
+
+  test('Ctrl+C is not swallowed by an incomplete sequence', () => {
+    const onExit = mock(() => {});
+    const manager = new InputManager({ onExit });
+
+    manager.handleData('\x1b[12');
+    manager.handleData('\x03');
+
+    expect(onExit).toHaveBeenCalledTimes(1);
+  });
+
+  test('an endless sequence does not grow the buffer', () => {
+    for (const start of ['\x1b[', '\x1b[<']) {
+      const manager = new InputManager();
+      for (let i = 0; i < 100; i++) manager.handleData(i === 0 ? start : '1;1;');
+      expect(manager.buffer.length).toBeLessThanOrEqual(64);
+    }
+  });
+
+  test('disable cancels a pending Escape', async () => {
+    const manager = new InputManager();
+    manager.handleKeyPress = mock(() => {});
+    manager.enabled = true;
+    manager.handleData('\x1b');
+
+    const { pause } = process.stdin;
+    process.stdin.pause = () => {};
+    manager.disable();
+    process.stdin.pause = pause;
+    await escapeDelay();
+
+    expect(manager.handleKeyPress).not.toHaveBeenCalled();
+  });
+
+  test('bracketed paste: markers split at any point', () => {
+    const data = '\x1b[200~pas\x1bte\x1b[201~z';
+    for (let i = 1; i < data.length; i++) {
+      const pasteHandler = mock(() => {});
+      const keys = [];
+      const manager = new InputManager();
+      manager.registerComponent('c', (key) => { keys.push(key.char); }, { pasteHandler });
+
+      manager.handleData(data.slice(0, i));
+      manager.handleData(data.slice(i));
+
+      expect(pasteHandler.mock.calls).toEqual([['pas\x1bte']]);
+      expect(keys).toEqual(['z']);
+    }
+  });
+
+  test('an emoji is a single key press', () => {
+    const manager = new InputManager();
+    manager.handleKeyPress = mock(() => {});
+
+    manager.handleData('a👍');
+
+    expect(manager.handleKeyPress.mock.calls).toEqual([['a'], ['👍']]);
+  });
+
+  test('drops the rest of a chunk once a key handler disables the input', () => {
+    const manager = new InputManager();
+    manager.enabled = true;
+    manager.handleKeyPress = mock((char) => {
+      if (char === 'b') manager.disable();
+    });
+
+    manager.handleData('abcd\x1b[A');
+
+    expect(manager.handleKeyPress.mock.calls).toEqual([['a'], ['b']]);
+    expect(manager.buffer).toBe('');
   });
 });

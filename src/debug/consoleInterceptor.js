@@ -66,10 +66,11 @@ export class ConsoleInterceptor {
   }
 
   /**
-   * Set up Vue.js error and warning handlers
+   * Set up Vue.js error and warning handlers. The ones of the user are still called.
    */
   interceptVueWarnings(app) {
     const self = this;
+    const { warnHandler, errorHandler } = app.config;
 
     // Capture Vue warnings
     app.config.warnHandler = (msg, instance, trace) => {
@@ -78,6 +79,7 @@ export class ConsoleInterceptor {
         trace: trace || '',
         component: instance?.$options?.name || instance?.__name || 'Anonymous'
       });
+      warnHandler?.(msg, instance, trace);
     };
 
     // Capture Vue errors
@@ -88,6 +90,7 @@ export class ConsoleInterceptor {
         info: info || '',
         component: instance?.$options?.name || instance?.__name || 'Anonymous'
       });
+      errorHandler?.(err, instance, info);
     };
   }
 

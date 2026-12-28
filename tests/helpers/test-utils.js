@@ -2,7 +2,52 @@
  * Test utilities for Vuetty TUI library
  */
 
+import { createApp } from 'vue';
 import { TUINode, TextNode } from '../../src/core/node.js';
+import { createTUIRenderer } from '../../src/core/renderer.js';
+
+/**
+ * Run a component's setup() with real provide/inject.
+ * Prefer this over mock.module('vue'): module mocks leak into the other test
+ * files and mock.restore() does not undo them.
+ *
+ * @param {Object} component - Component with a setup() function
+ * @param {Object} props - Props passed to setup()
+ * @param {Object} context - Setup context (emit, slots)
+ * @param {Object} provides - Injection key -> provided value
+ * @returns {Function} Render function returned by setup()
+ */
+export function runSetup(component, props, context = {}, provides = {}) {
+  const app = createApp({});
+  for (const [key, value] of Object.entries(provides)) {
+    app.provide(key, value);
+  }
+  return app.runWithContext(() =>
+    component.setup(props, { emit: () => {}, slots: {}, ...context })
+  );
+}
+
+/**
+ * Run a composable inside a mounted component, so lifecycle hooks are real.
+ *
+ * @param {Function} composable - Function calling the composable
+ * @param {Object} provides - Injection key -> provided value
+ * @returns {{ result: any, unmount: Function }}
+ */
+export function mountComposable(composable, provides = {}) {
+  let result;
+  const app = createTUIRenderer().createApp({
+    setup() {
+      result = composable();
+      return () => null;
+    }
+  });
+  for (const [key, value] of Object.entries(provides)) {
+    app.provide(key, value);
+  }
+  app.mount(new TUINode('root'));
+  return { result, unmount: () => app.unmount() };
+}
 
 /**
  * Create a mock TUINode for testing

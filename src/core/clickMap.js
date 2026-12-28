@@ -1,6 +1,14 @@
 // src/core/clickMap.js
 
 /**
+ * Whether a region contains a point (0-indexed, viewport-relative)
+ */
+function contains(region, x, y) {
+  return x >= region.x && x < region.x + region.width &&
+    y >= region.screenY && y < region.screenY + region.height;
+}
+
+/**
  * ClickMap - Spatial mapping of clickable components
  *
  * Uses Yoga-computed absolute positions for accurate hit testing.
@@ -118,10 +126,7 @@ export class ClickMap {
 
       // Check if click is within region bounds
       // Use screenY for comparison since layoutY is viewport-relative
-      const inX = layoutX >= region.x && layoutX < region.x + region.width;
-      const inY = layoutY >= region.screenY && layoutY < region.screenY + region.height;
-
-      if (inX && inY) {
+      if (contains(region, layoutX, layoutY)) {
         if (this.debugServer) {
           this.debugServer.captureEvent('clickmap.hit', {
             componentId: region.componentId,
@@ -143,6 +148,28 @@ export class ClickMap {
     }
 
     return null;
+  }
+
+  /**
+   * Find every component at a position, whatever covers it
+   *
+   * @param {number} x - Terminal X coordinate (1-indexed from mouse event)
+   * @param {number} y - Terminal Y coordinate (1-indexed from mouse event)
+   * @returns {string[]} Component IDs, the topmost one first
+   */
+  hitTestAll(x, y) {
+    const layoutX = x - 1;
+    const layoutY = y - 1;
+    const hits = [];
+
+    for (let i = this.regions.length - 1; i >= 0; i--) {
+      const region = this.regions[i];
+      if (contains(region, layoutX, layoutY)) {
+        hits.push(region.componentId);
+      }
+    }
+
+    return hits;
   }
 
   /**
