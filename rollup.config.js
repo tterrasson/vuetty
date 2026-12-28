@@ -58,11 +58,12 @@ export default [
           { find: '@core', replacement: pathResolve(__dirname, 'src/core') },
           { find: '@utils', replacement: pathResolve(__dirname, 'src/utils') },
           { find: '@effects', replacement: pathResolve(__dirname, 'src/effects') },
+          { find: '@infra', replacement: pathResolve(__dirname, 'src/infra') },
           { find: '@build', replacement: pathResolve(__dirname, 'src/build') }
         ]
       }),
       resolve({
-        referBuiltins: true,
+        preferBuiltins: true,
         browser: false,
         mainFields: ['main', 'module']
       }),
@@ -91,6 +92,7 @@ export default [
           { find: '@core', replacement: pathResolve(__dirname, 'src/core') },
           { find: '@utils', replacement: pathResolve(__dirname, 'src/utils') },
           { find: '@effects', replacement: pathResolve(__dirname, 'src/effects') },
+          { find: '@infra', replacement: pathResolve(__dirname, 'src/infra') },
           { find: '@build', replacement: pathResolve(__dirname, 'src/build') }
         ]
       }),

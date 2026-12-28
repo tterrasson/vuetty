@@ -3,7 +3,7 @@
  */
 
 import { test, expect, describe } from 'bun:test';
-import { LRUCache } from '../../src/utils/lruCache.js';
+import { LRUCache } from '../../src/infra/lruCache.js';
 
 describe('LRUCache', () => {
   test('evicts least recently used entry at capacity', () => {
@@ -64,5 +64,44 @@ describe('LRUCache', () => {
     cache.clear();
     expect(cache.size).toBe(0);
     expect(cache.has('a')).toBe(false);
+  });
+
+  test('evicts exactly one entry when all of them were used', () => {
+    const cache = new LRUCache(3);
+    for (const key of ['a', 'b', 'c']) cache.set(key, key);
+    for (const key of ['a', 'b', 'c']) cache.get(key);
+    cache.set('d', 'd');
+
+    expect(cache.size).toBe(3);
+    expect(cache.has('a')).toBe(false);
+    expect(cache.has('d')).toBe(true);
+  });
+
+  test('capacity can be a function and shrink over time', () => {
+    let max = 4;
+    const cache = new LRUCache(() => max);
+    for (let i = 0; i < 4; i++) cache.set(i, i);
+    max = 2;
+    cache.set(4, 4);
+
+    expect(cache.maxSize).toBe(2);
+    expect(cache.size).toBe(2);
+    expect(cache.get(4)).toBe(4);
+  });
+
+  test('shrinking capacity to 0 or invalid clears cached entries', () => {
+    let max = 3;
+    const cache = new LRUCache(() => max);
+    cache.set('a', 1);
+    cache.set('b', 2);
+
+    max = 0;
+    cache.set('c', 3);
+    expect(cache.size).toBe(0);
+    expect(cache.get('a')).toBeNull();
+
+    max = undefined;
+    cache.set('d', 4);
+    expect(cache.size).toBe(0);
   });
 });

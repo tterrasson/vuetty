@@ -1,12 +1,13 @@
-// src/core/cacheConfig.js
+// src/infra/cacheConfig.js
 /**
  * Global Cache Configuration Module
  *
  * This module manages cache sizes for all caching systems in vuetty.
- * It must be initialized before any cache-using modules are imported.
  *
- * Configuration is global and shared across all Vuetty instances.
- * The last instance to call initializeCacheConfig() determines the cache sizes.
+ * The caches are shared across all Vuetty instances, and so are their sizes:
+ * the last call to initializeCacheConfig() wins. Caches are created when their
+ * module loads, before any option is known: they must look their size up on
+ * every insertion instead of keeping it.
  */
 
 let cacheConfig = null;
@@ -20,11 +21,9 @@ export function initializeCacheConfig(options = {}) {
   cacheConfig = {
     layout: {
       textMeasurement: 5000,
-      metricsPerNode: 3,
       ...options.layout
     },
     line: {
-      width: 2000,
       truncateBuckets: 5,
       truncatePerBucket: 500,
       ...options.line
@@ -50,6 +49,10 @@ export function initializeCacheConfig(options = {}) {
       image: {
         rendered: 10,
         ...options.components?.image
+      },
+      codeDiff: {
+        highlight: 1000,
+        ...options.components?.codeDiff
       },
       box: {
         bufferPool: 20,
