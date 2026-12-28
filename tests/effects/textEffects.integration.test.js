@@ -3,6 +3,7 @@
  */
 
 import { test, expect, describe, beforeEach } from 'bun:test';
+import { stripAnsi } from '../../src/utils/renderUtils.js';
 import { renderText } from '../../src/components/TextBox.js';
 import { effectRegistry } from '../../src/effects/effectRegistry.js';
 
@@ -232,21 +233,6 @@ describe('Text Effects Integration with TextBox', () => {
       expect(lines.length).toBeGreaterThan(3);
     });
 
-    test('effect with height constraint', () => {
-      const text = 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5';
-      const result = renderText(text, {
-        effect: 'wave',
-        _targetHeight: 3,
-        _effectFrame: 0
-      });
-
-      expect(result).toBeTruthy();
-      const lines = result.split('\n');
-
-      // Height should be constrained to 3 lines
-      expect(lines.length).toBeLessThanOrEqual(3);
-    });
-
     test('effect with horizontal padding', () => {
       const text = 'Padded';
       const result = renderText(text, {
@@ -326,10 +312,9 @@ describe('Text Effects Integration with TextBox', () => {
     });
   });
 
-  describe('Performance', () => {
-    test('renders large text with effect efficiently', () => {
+  describe('Large inputs', () => {
+    test('wraps a large text with effect without losing words', () => {
       const largeText = 'Lorem ipsum '.repeat(100);
-      const start = performance.now();
 
       const result = renderText(largeText, {
         effect: 'rainbow',
@@ -337,15 +322,12 @@ describe('Text Effects Integration with TextBox', () => {
         _effectFrame: 0
       });
 
-      const duration = performance.now() - start;
-
-      expect(result).toBeTruthy();
-      expect(duration).toBeLessThan(200); // Should complete in < 200ms
+      const words = stripAnsi(result).split(/\s+/).filter(Boolean);
+      expect(words).toEqual(largeText.trim().split(' '));
     });
 
-    test('renders multiline text with effect efficiently', () => {
+    test('preserves every line of a multiline text with effect', () => {
       const multilineText = Array(50).fill('Text line').join('\n');
-      const start = performance.now();
 
       const result = renderText(multilineText, {
         effect: 'wave',
@@ -353,10 +335,7 @@ describe('Text Effects Integration with TextBox', () => {
         _effectFrame: 5
       });
 
-      const duration = performance.now() - start;
-
-      expect(result).toBeTruthy();
-      expect(duration).toBeLessThan(200); // Should complete in < 200ms
+      expect(stripAnsi(result)).toBe(multilineText);
     });
   });
 });

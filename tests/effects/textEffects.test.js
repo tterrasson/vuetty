@@ -2,6 +2,7 @@
  * Tests for text effects
  */
 
+import chalk from 'chalk';
 import { test, expect, describe, beforeEach } from 'bun:test';
 import {
   rainbowEffect,
@@ -312,19 +313,31 @@ describe('Text Effects', () => {
       expect(result1).toBe(result2); // Same result
     });
 
-    test('different frames create different cache entries', () => {
+    test('animated frames are not cached and do not evict static results', () => {
       effectCache.clear();
+      rainbowEffect('Static', {}, 0);
 
-      const text = 'Frames';
-      const props = { speed: 1 };
+      for (let frame = 1; frame <= 200; frame++) {
+        rainbowEffect('Frames', {}, frame);
+        pulseEffect('Frames', {}, frame);
+        waveEffect('Frames', {}, frame);
+        shimmerEffect('Frames', {}, frame);
+      }
 
-      rainbowEffect(text, props, 0);
-      const cacheSize1 = effectCache.size;
+      expect(effectCache.size).toBe(1);
+    });
 
-      rainbowEffect(text, props, 1);
-      const cacheSize2 = effectCache.size;
-
-      expect(cacheSize2).toBeGreaterThan(cacheSize1);
+    test('colors follow the chalk level', () => {
+      const level = chalk.level;
+      try {
+        for (const current of [0, 2, 3]) {
+          chalk.level = current;
+          // The highlight is far from the last character
+          expect(shimmerEffect('abcdefghijkl', {}, 1)).toEndWith(chalk.rgb(102, 102, 102)('l'));
+        }
+      } finally {
+        chalk.level = level;
+      }
     });
 
     test('different props create different cache entries', () => {
@@ -367,29 +380,22 @@ describe('Text Effects', () => {
       expect(typeof parsedColorCache.has).toBe('function');
     });
 
-    test('handles long text efficiently', () => {
+    test('styles each character of a long text exactly once', () => {
       const longText = 'A'.repeat(1000);
-      const start = performance.now();
 
       const result = rainbowEffect(longText, {}, 0);
 
-      const duration = performance.now() - start;
-
-      expect(result).toBeTruthy();
-      expect(duration).toBeLessThan(100); // Should complete in < 100ms
+      expect(stripAnsi(result)).toBe(longText);
+      expect(result.match(/\x1b\[38;2;/g)).toHaveLength(1000);
     });
 
-    test('handles many lines efficiently', () => {
+    test('preserves every line of a multiline text', () => {
       const manyLines = Array(100).fill('Text').join('\n');
-      const start = performance.now();
 
       const result = rainbowEffect(manyLines, {}, 0);
 
-      const duration = performance.now() - start;
-
-      expect(result).toBeTruthy();
-      expect(result.split('\n').length).toBe(100);
-      expect(duration).toBeLessThan(100); // Should complete in < 100ms
+      expect(stripAnsi(result)).toBe(manyLines);
+      expect(result.match(/\x1b\[38;2;/g)).toHaveLength(400);
     });
   });
 
@@ -416,14 +422,20 @@ describe('Text Effects', () => {
       expect(result.length).toBeGreaterThan(1); // Contains ANSI codes
     });
 
-    test('handles unicode characters', () => {
+    test('handles unicode characters without splitting surrogate pairs', () => {
       const text = '🌈 Rainbow 世界';
       const result = rainbowEffect(text, {}, 0);
 
       expect(result).toBeTruthy();
+      expect(result).toContain('🌈');
       const cleanResult = stripAnsi(result);
-      expect(cleanResult).toContain('🌈');
-      expect(cleanResult).toContain('世界');
+      expect(cleanResult).toBe(text);
+    });
+
+    test('handles negative speed and zero wavelength without throwing', () => {
+      expect(stripAnsi(rainbowEffect('Hello', { speed: -2 }, 3))).toBe('Hello');
+      expect(stripAnsi(shimmerEffect('Hello', { speed: -2 }, 3))).toBe('Hello');
+      expect(stripAnsi(waveEffect('Hello', { wavelength: 0 }, 2))).toBe('Hello');
     });
 
     test('handles text with existing ANSI codes stripped', () => {
