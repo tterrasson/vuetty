@@ -4,6 +4,8 @@
 
 import { describe, expect, test } from 'bun:test';
 import { useTheme } from '../../src/composables/useTheme.js';
+import { VUETTY_INSTANCE_KEY, VUETTY_THEME_KEY } from '../../src/core/vuettyKeys.js';
+import { mountComposable } from '../helpers/test-utils.js';
 
 describe('useTheme', () => {
   const theme = useTheme();
@@ -47,5 +49,26 @@ describe('useTheme', () => {
     const before = all[key];
     delete all[key];
     expect(theme.getTheme(key)).toBe(before);
+  });
+
+  test('setTheme updates theme and instance synchronously, without sharing references', () => {
+    const injected = { components: {} };
+    const instance = { themeBgCode: null };
+    const { result } = mountComposable(() => useTheme(), {
+      [VUETTY_THEME_KEY]: injected,
+      [VUETTY_INSTANCE_KEY]: instance
+    });
+    const source = result.getTheme('GITHUB_LIGHT');
+
+    result.setTheme('GITHUB_LIGHT');
+
+    expect(injected.background).toBe(source.background);
+    expect(instance.themeBgCode).toContain('\x1b[48;2;');
+    expect(injected.components).toEqual(source.components);
+    expect(injected.components).not.toBe(source.components);
+    expect(injected.version).toBe(1);
+
+    result.setTheme('GITHUB_LIGHT');
+    expect(injected.version).toBe(2);
   });
 });

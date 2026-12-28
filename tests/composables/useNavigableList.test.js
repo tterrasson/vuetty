@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { computed, nextTick, ref } from 'vue';
+import { useNavigableList } from '../../src/composables/useNavigableList.js';
 import { VUETTY_INPUT_MANAGER_KEY, VUETTY_INSTANCE_KEY } from '../../src/core/vuettyKeys.js';
-
-const realVue = await import('vue');
-const { ref, computed, nextTick } = realVue;
+import { mountComposable } from '../helpers/test-utils.js';
 
 const focusedId = ref(null);
-const unmountCallbacks = [];
 
 const mockInputManager = {
   registerComponent: mock(() => {}),
@@ -19,22 +18,6 @@ const mockVuettyInstance = {
   registerClickHandler: mock(() => {}),
   unregisterClickHandler: mock(() => {})
 };
-
-const mockInject = mock((key, defaultValue) => {
-  if (key === VUETTY_INPUT_MANAGER_KEY) return mockInputManager;
-  if (key === VUETTY_INSTANCE_KEY) return mockVuettyInstance;
-  return defaultValue ?? null;
-});
-
-mock.module('vue', () => ({
-  ...realVue,
-  inject: mockInject,
-  onUnmounted: (cb) => {
-    unmountCallbacks.push(cb);
-  }
-}));
-
-const { useNavigableList } = await import('../../src/composables/useNavigableList.js');
 
 function createHarness(options = {}) {
   const itemsRef = ref(options.items ?? [
@@ -56,14 +39,18 @@ function createHarness(options = {}) {
     }
   };
 
-  const api = useNavigableList({
+  const { result: api, unmount } = mountComposable(() => useNavigableList({
     items: computed(() => itemsRef.value),
     height: computed(() => heightRef.value),
     modelValue: computed(() => modelValueRef.value),
     emit,
     componentId,
     disabled: computed(() => disabledRef.value),
-    multiple: computed(() => multipleRef.value)
+    multiple: computed(() => multipleRef.value),
+    ...options.config
+  }), {
+    [VUETTY_INPUT_MANAGER_KEY]: mockInputManager,
+    [VUETTY_INSTANCE_KEY]: mockVuettyInstance
   });
 
   return {
@@ -74,14 +61,14 @@ function createHarness(options = {}) {
     disabledRef,
     multipleRef,
     emitted,
-    componentId
+    componentId,
+    unmount
   };
 }
 
 describe('useNavigableList', () => {
   beforeEach(() => {
     focusedId.value = null;
-    unmountCallbacks.length = 0;
     mockInputManager.registerComponent.mockClear();
     mockInputManager.unregisterComponent.mockClear();
     mockInputManager.setComponentDisabled.mockClear();
@@ -89,7 +76,6 @@ describe('useNavigableList', () => {
     mockInputManager.focus.mockClear();
     mockVuettyInstance.registerClickHandler.mockClear();
     mockVuettyInstance.unregisterClickHandler.mockClear();
-    mockInject.mockClear();
   });
 
   test('registers with input manager and click manager on init', () => {
@@ -241,11 +227,11 @@ describe('useNavigableList', () => {
     expect(api.highlightedIndex.value).toBe(prevIndex);
   });
 
-  test('unregisters handlers on unmount callback', () => {
-    const { componentId } = createHarness();
-    expect(unmountCallbacks).toHaveLength(1);
+  test('unregisters handlers on unmount', () => {
+    const { componentId, unmount } = createHarness();
+    expect(mockInputManager.unregisterComponent).not.toHaveBeenCalled();
 
-    unmountCallbacks[0]();
+    unmount();
 
     expect(mockInputManager.unregisterComponent).toHaveBeenCalledWith(componentId);
     expect(mockVuettyInstance.unregisterClickHandler).toHaveBeenCalledWith(componentId);
@@ -294,5 +280,90 @@ describe('useNavigableList', () => {
     // Highlight must recover to a valid index (not stay at -1)
     expect(api.highlightedIndex.value).toBeGreaterThanOrEqual(0);
     expect(api.highlightedIndex.value).toBeLessThan(2);
+  });
+
+  test('type-to-jump tolerates items without label', () => {
+    const { api } = createHarness({
+      items: [{ value: 'a' }, { value: 'beta' }, {}, { value: 'c', label: 'Charlie' }]
+    });
+
+    api.handleKey({ key: 'char', char: 'c' });
+    expect(api.highlightedIndex.value).toBe(3);
+
+    api.handleKey({ key: 'char', char: 'b' });
+    expect(api.highlightedIndex.value).toBe(1);
+  });
+
+  test('horizontal lists use left/right and ignore the vertical keys', () => {
+    const { api } = createHarness({ config: { horizontal: computed(() => true) } });
+
+    api.handleKey({ key: 'right' });
+    expect(api.highlightedIndex.value).toBe(1);
+
+    api.handleKey({ key: 'down' });
+    api.handleKey({ key: 'pagedown' });
+    expect(api.highlightedIndex.value).toBe(1);
+
+    api.handleKey({ key: 'left' });
+    expect(api.highlightedIndex.value).toBe(0);
+  });
+
+  test('highlightSelected controls when the highlight moves to the selection', async () => {
+    const highlights = [];
+    for (const highlightSelected of ['follow', 'initial', 'never']) {
+      const { api, modelValueRef } = createHarness({ modelValue: 'b', config: { highlightSelected } });
+      const initial = api.highlightedIndex.value;
+      modelValueRef.value = 'c';
+      await nextTick();
+      highlights.push([initial, api.highlightedIndex.value]);
+    }
+
+    expect(highlights).toEqual([[1, 2], [1, 1], [0, 0]]);
+  });
+
+  test('handleKey reports whether the key was consumed', () => {
+    const { api } = createHarness();
+
+    expect(api.handleKey({ key: 'down' })).toBe(true);
+    expect(api.handleKey({ key: 'escape' })).toBe(false);
+    expect(api.handleKey({ key: 'char', char: 'a' })).toBe(true);
+    // No item starts with it: left to the global shortcuts
+    expect(api.handleKey({ key: 'char', char: 'q' })).toBe(false);
+  });
+
+  test('typing in an empty list does nothing', () => {
+    const { api } = createHarness({ items: [] });
+
+    expect(api.handleKey({ key: 'char', char: 'a' })).toBe(false);
+    expect(api.highlightedIndex.value).toBe(0);
+  });
+
+  test('typeToJump can be disabled, onSelect and onClick are notified', () => {
+    const onSelect = mock(() => {});
+    const onClick = mock(() => {});
+    const { api, itemsRef } = createHarness({ config: { typeToJump: false, onSelect, onClick } });
+
+    api.handleKey({ key: 'char', char: 'g' });
+    expect(api.highlightedIndex.value).toBe(0);
+
+    api.handleKey({ key: 'enter' });
+    expect(onSelect).toHaveBeenCalledWith(itemsRef.value[0], 0);
+
+    api.handleClick({ action: 'left_click' });
+    expect(onClick).toHaveBeenCalledWith({ action: 'left_click' });
+  });
+
+  test('jumping to the first item shows the disabled items above it', () => {
+    const { api } = createHarness({
+      height: 2,
+      items: ['a', 'b', 'c', 'd'].map((value, i) => ({ value, label: value, disabled: i === 0 }))
+    });
+
+    api.jumpToLast();
+    expect(api.scrollOffset.value).toBe(2);
+
+    api.jumpToFirst();
+    expect(api.highlightedIndex.value).toBe(1);
+    expect(api.scrollOffset.value).toBe(0);
   });
 });

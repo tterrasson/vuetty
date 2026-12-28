@@ -1,6 +1,8 @@
 import { inject, computed } from 'vue';
 import { VUETTY_THEME_KEY, VUETTY_INSTANCE_KEY } from '@core/vuettyKeys.js';
 import * as generatedThemes from '@core/generated-themes.js';
+import { cloneTheme } from '@core/theme.js';
+import { colorToAnsiBg, colorToOSC11 } from '@utils/colorUtils.js';
 
 /**
  * Composable for managing application themes
@@ -45,45 +47,39 @@ export function useTheme() {
 
     // Update the injected theme object reactively
     if (injectedTheme) {
+      const nextVersion = (injectedTheme.version || 0) + 1;
       // Copy all properties of the new theme into the injected object
       Object.keys(injectedTheme).forEach(key => delete injectedTheme[key]);
-      Object.assign(injectedTheme, newTheme);
+      Object.assign(injectedTheme, cloneTheme(newTheme));
       // Increment version to force component re-render
-      injectedTheme.version = (injectedTheme.version || 0) + 1;
+      injectedTheme.version = nextVersion;
     }
 
     // Update terminal background and themeBgCode
     if (vuettyInstance) {
-      // Dynamically import colorUtils functions
-      import('@utils/colorUtils.js').then(({ colorToAnsiBg, colorToOSC11 }) => {
-        // Update themeBgCode for rendering
-        vuettyInstance.themeBgCode = colorToAnsiBg(newTheme.background);
+      // Update themeBgCode for rendering
+      vuettyInstance.themeBgCode = colorToAnsiBg(newTheme.background);
 
-        // Update terminal background (OSC 11)
-        if (newTheme.background) {
-          const bgRgbFormat = colorToOSC11(newTheme.background);
-          if (bgRgbFormat) {
-            process.stdout.write(`\x1b]11;${bgRgbFormat}\x07`);
-          }
+      // Update terminal background (OSC 11)
+      if (newTheme.background) {
+        const bgRgbFormat = colorToOSC11(newTheme.background);
+        if (bgRgbFormat) {
+          process.stdout.write(`\x1b]11;${bgRgbFormat}\x07`);
         }
+      }
 
-        // Clear theme-dependent caches
-        if (vuettyInstance.logUpdate) {
-          vuettyInstance.logUpdate.clear();
-        }
+      // Clear theme-dependent caches
+      if (vuettyInstance.logUpdate) {
+        vuettyInstance.logUpdate.clear();
+      }
 
-        // Invalidate visible lines cache
-        vuettyInstance.visibleLinesCache = {
-          offset: -1,
-          lines: null,
-          output: null
-        };
+      // Invalidate visible lines cache
+      vuettyInstance.resetVisibleLinesCache?.();
 
-        // Force complete re-render
-        if (vuettyInstance.renderer && vuettyInstance.renderer.forceUpdate) {
-          vuettyInstance.renderer.forceUpdate();
-        }
-      });
+      // Force complete re-render
+      if (vuettyInstance.renderer && vuettyInstance.renderer.forceUpdate) {
+        vuettyInstance.renderer.forceUpdate();
+      }
     }
   };
 
