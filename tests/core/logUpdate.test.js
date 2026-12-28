@@ -299,52 +299,6 @@ describe('LogUpdate - Clear and Reset', () => {
   });
 });
 
-describe('LogUpdate - renderScroll', () => {
-  let logUpdate;
-  let stream;
-
-  beforeEach(() => {
-    stream = new MockStream();
-    logUpdate = new LogUpdate(stream);
-  });
-
-  test('renderScroll with no scroll delta delegates to render', () => {
-    logUpdate.renderScroll('Content', 0, 20);
-
-    expect(logUpdate.previousLines).toEqual(['Content']);
-    expect(stream.output.length).toBe(1);
-  });
-
-  test('renderScroll with large delta delegates to render', () => {
-    logUpdate.renderScroll('Content', 15, 20);
-
-    const output = stream.getLastWrite();
-    expect(output).toContain('Content');
-  });
-
-  test('renderScroll with small delta uses scroll regions', () => {
-    logUpdate.renderScroll('Content', 2, 20);
-
-    const output = stream.getLastWrite();
-    // Should contain scroll region setup
-    expect(output).toContain('Content');
-  });
-
-  test('renderScroll handles negative delta (scroll up)', () => {
-    logUpdate.renderScroll('Content', -2, 10);
-
-    const output = stream.getLastWrite();
-    expect(output).toContain('Content');
-  });
-
-  test('renderScroll updates state', () => {
-    logUpdate.renderScroll('Line 1\nLine 2', 1, 10);
-
-    expect(logUpdate.previousLines).toEqual(['Line 1', 'Line 2']);
-    expect(logUpdate.previousLineCount).toBe(2);
-  });
-});
-
 describe('LogUpdate - Performance', () => {
   let logUpdate;
   let stream;

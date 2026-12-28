@@ -4,11 +4,9 @@
  */
 
 import Yoga from 'yoga-layout';
-import { layoutCache } from './layoutCache.js';
-import { generateContentHash } from '@utils/hashUtils.js';
 import { componentHandlerRegistry } from './componentHandlers.js';
-import { extractTextContent } from '@utils/renderUtils.js';
-import { calculateTextHeight } from '@utils/heightUtils.js';
+import { resolveDimension, isPercentage } from '@utils/dimensions.js';
+import { markSelfDirty } from './memoization.js';
 
 // Yoga enum lookups - hoisted out of the per-node hot path
 const JUSTIFY_MAP = {
@@ -57,8 +55,8 @@ const ALIGN_CONTENT_MAP = {
  */
 export class YogaLayoutEngine {
   constructor() {
-    this.cache = layoutCache;
-    this._lastCacheKey = null; // Track last used cache key
+    // Inputs of the last layout: it stays valid until the tree is marked dirty
+    this._lastLayout = { node: null, width: undefined, height: undefined };
   }
 
   /**
@@ -69,19 +67,17 @@ export class YogaLayoutEngine {
       return { width: 0, height: 0, x: 0, y: 0, children: [] };
     }
 
-    // Generate cache key
-    // Only use dimensions + simple content hash, not full key string
-    const contentHash = generateContentHash(node);
-
-    // Use numeric comparison instead of string key when possible
-    const cacheKey = `${containerWidth}:${containerHeight}:${contentHash}`;
-
-    // Check cache first
-    const cached = this.cache.getLayoutMetrics(node, cacheKey);
-    if (cached) {
-      this.restoreCachedMetrics(node, cached);
-      node.isLayoutDirty = false;
-      return cached;
+    // Every layout-relevant mutation marks its ancestors dirty, so a clean root
+    // laid out in the same container needs no work at all
+    const last = this._lastLayout;
+    if (
+      node.isLayoutDirty === false &&
+      node.cachedLayoutMetrics &&
+      last.node === node &&
+      last.width === containerWidth &&
+      last.height === containerHeight
+    ) {
+      return node.cachedLayoutMetrics;
     }
 
     // Track if we have textboxes that might need height recalculation
@@ -104,10 +100,7 @@ export class YogaLayoutEngine {
       // Extract computed metrics
       const metrics = this.extractMetrics(yogaRoot, node);
 
-      // Cache result
-      this.cache.setLayoutMetrics(node, cacheKey, metrics);
-      node.cachedLayoutMetrics = metrics;
-      node.isLayoutDirty = false;
+      this._lastLayout = { node, width: containerWidth, height: containerHeight };
 
       return metrics;
     } finally {
@@ -117,15 +110,14 @@ export class YogaLayoutEngine {
   }
 
   /**
-   * Update text heights based on computed widths (Pass 2)
+   * Update the height of wrapping content based on computed widths (Pass 2)
    */
   updateTextHeights(yogaNode, tuiNode) {
     let updated = false;
 
-    if (tuiNode.type === 'textbox') {
-      const computedWidth = yogaNode.getComputedWidth();
-      const textContent = extractTextContent(tuiNode);
-      const newHeight = calculateTextHeight(textContent, computedWidth);
+    const newHeight = componentHandlerRegistry.get(tuiNode.type)
+      ?.measureHeight?.(tuiNode, yogaNode.getComputedWidth()) ?? null;
+    if (newHeight !== null) {
       const currentHeight = yogaNode.getComputedHeight();
 
       if (newHeight !== currentHeight && Math.abs(newHeight - currentHeight) > 0.5) {
@@ -150,31 +142,6 @@ export class YogaLayoutEngine {
     }
 
     return updated;
-  }
-
-  /**
-   * Restore cached metrics to node tree
-   */
-  restoreCachedMetrics(node, metrics) {
-    if (node.cachedLayoutMetrics === metrics) return;
-
-    node.cachedLayoutMetrics = metrics;
-
-    const children = node.children;
-    const metricChildren = metrics.children;
-    if (metricChildren && children) {
-      let metricIndex = 0;
-      for (let i = 0; i < children.length; i++) {
-        const child = children[i];
-        if (child.type !== 'comment') {
-          const childMetric = metricChildren[metricIndex];
-          if (childMetric) {
-            this.restoreCachedMetrics(child, childMetric);
-          }
-          metricIndex++;
-        }
-      }
-    }
   }
 
   /**
@@ -347,12 +314,11 @@ export class YogaLayoutEngine {
 
     // Apply dimension properties for explicit width/height (but handlers override height for complex components)
     // Width is applied here, but height will be applied by handlers if needed
-    if (props.width != null) {
-      if (typeof props.width === 'string' && props.width.endsWith('%')) {
-        yogaNode.setWidthPercent(parseFloat(props.width));
-      } else {
-        yogaNode.setWidth(props.width);
-      }
+    if (isPercentage(props.width)) {
+      yogaNode.setWidthPercent(parseFloat(props.width));
+    } else {
+      const width = resolveDimension(props.width);
+      if (width !== undefined) yogaNode.setWidth(width);
     }
 
     // Min/Max dimensions
@@ -380,11 +346,12 @@ export class YogaLayoutEngine {
 
     // Apply explicit height from props ONLY if handler didn't set height
     // This handles generic components that don't have specific handlers
-    if (props.height !== undefined && !handler) {
-      if (typeof props.height === 'string' && props.height.endsWith('%')) {
+    if (!handler) {
+      if (isPercentage(props.height)) {
         yogaNode.setHeightPercent(parseFloat(props.height));
       } else {
-        yogaNode.setHeight(props.height);
+        const height = resolveDimension(props.height);
+        if (height !== undefined) yogaNode.setHeight(height);
       }
     }
 
@@ -403,11 +370,11 @@ export class YogaLayoutEngine {
       const hasBorder = border !== false;
       const borderWidth = hasBorder ? 2 : 0;
       const paddingWidth = (props.padding || 0) * 2;
-      const boxWidth = props.width || props._injectedWidth || containerWidth;
+      const boxWidth = resolveDimension(props.width, containerWidth) ?? props._injectedWidth ?? containerWidth;
       childContainerWidth = Math.max(0, boxWidth - borderWidth - paddingWidth);
     }
-    if ((tuiNode.type === 'col' || tuiNode.type === 'row') && props.width) {
-      childContainerWidth = props.width;
+    if (tuiNode.type === 'col' || tuiNode.type === 'row') {
+      childContainerWidth = resolveDimension(props.width, containerWidth) ?? containerWidth;
     }
 
     // Calculate available height for children
@@ -417,11 +384,11 @@ export class YogaLayoutEngine {
       const hasBorder = border !== false;
       const borderHeight = hasBorder ? 2 : 0;
       const paddingHeight = (props.padding || 0) * 2;
-      const boxHeight = props.height || props._injectedHeight || containerHeight;
+      const boxHeight = resolveDimension(props.height, containerHeight) ?? props._injectedHeight ?? containerHeight;
       childContainerHeight = Math.max(0, boxHeight - borderHeight - paddingHeight);
     }
-    if ((tuiNode.type === 'col' || tuiNode.type === 'row') && props.height) {
-      childContainerHeight = props.height;
+    if (tuiNode.type === 'col' || tuiNode.type === 'row') {
+      childContainerHeight = resolveDimension(props.height, containerHeight) ?? containerHeight;
     }
 
     // Build children
@@ -450,8 +417,9 @@ export class YogaLayoutEngine {
   }
 
   /**
-   * Extract computed layout metrics from Yoga node
-   * Reuse metrics object structure
+   * Copy computed layout metrics from the Yoga tree to the node tree.
+   * Outputs rendered for another size or position are invalidated: a clean node
+   * can be resized by a change made anywhere else in the tree.
    */
   extractMetrics(yogaNode, tuiNode) {
     const layout = yogaNode.getComputedLayout();
@@ -473,6 +441,18 @@ export class YogaLayoutEngine {
       children: childCount > 0 ? new Array(childCount) : []
     };
 
+    const previous = tuiNode.cachedLayoutMetrics;
+    if (previous) {
+      if (previous.width !== metrics.width || previous.height !== metrics.height) {
+        markSelfDirty(tuiNode);
+      } else if (previous.x !== metrics.x || previous.y !== metrics.y) {
+        // The node itself looks the same, its parent places it elsewhere
+        markSelfDirty(tuiNode.parent);
+      }
+    }
+    tuiNode.cachedLayoutMetrics = metrics;
+    tuiNode.isLayoutDirty = false;
+
     if (tuiChildren && childCount > 0) {
       let nonCommentIndex = 0;
       for (let i = 0; i < tuiChildren.length; i++) {
@@ -481,7 +461,6 @@ export class YogaLayoutEngine {
           const yogaChild = yogaNode.getChild(nonCommentIndex);
           const childMetrics = this.extractMetrics(yogaChild, child);
           metrics.children[nonCommentIndex] = childMetrics;
-          child.cachedLayoutMetrics = childMetrics;
           nonCommentIndex++;
         }
       }
@@ -523,7 +502,6 @@ export class YogaLayoutEngine {
       processed++;
 
       current.isLayoutDirty = true;
-      this.cache.invalidateLayoutMetrics(current);
 
       const children = current.children;
       if (children) {
@@ -535,16 +513,9 @@ export class YogaLayoutEngine {
   }
 
   /**
-   * Clear entire layout cache
+   * Forget the last layout: the next one is computed from scratch
    */
   clearCache() {
-    this.cache.clearAll();
-  }
-
-  /**
-   * Get cache statistics
-   */
-  getStats() {
-    return this.cache.getStats();
+    this._lastLayout = { node: null, width: undefined, height: undefined };
   }
 }

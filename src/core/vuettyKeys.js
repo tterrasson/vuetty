@@ -43,3 +43,16 @@ export const VUETTY_INSTANCE_KEY = 'vuetty:instance';
  * Used by components to access theme colors and defaults
  */
 export const VUETTY_THEME_KEY = 'vuetty:theme';
+
+/**
+ * Injection key for the width a container offers to its content.
+ * The value is a function returning a number of columns, or null if unknown.
+ * Read it with useParentWidth(). An explicit width prop takes priority.
+ */
+export const VUETTY_WIDTH_CONTEXT_KEY = 'vuetty:widthContext';
+
+/**
+ * Injection key for the height a container offers to its content.
+ * Same contract as the width, read with useParentHeight().
+ */
+export const VUETTY_HEIGHT_CONTEXT_KEY = 'vuetty:heightContext';

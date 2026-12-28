@@ -5,7 +5,6 @@
 
 import { test, expect, describe, beforeEach } from 'bun:test';
 import {
-  getCachedWidth,
   getCachedTruncate,
   processVisibleLines,
   clearLineCaches,
@@ -15,31 +14,6 @@ import {
 describe('lineCache', () => {
   beforeEach(() => {
     clearLineCaches();
-  });
-
-  describe('getCachedWidth', () => {
-    test('calls getTerminalWidthFn on cache miss', () => {
-      const getWidth = (str) => str.length * 2;
-      const width = getCachedWidth('test', getWidth);
-      expect(width).toBe(8);
-    });
-
-    test('returns cached value on hit without calling fn', () => {
-      let callCount = 0;
-      const getWidth = (str) => {
-        callCount++;
-        return str.length;
-      };
-
-      // First call - cache miss
-      getCachedWidth('test', getWidth);
-      expect(callCount).toBe(1);
-
-      // Second call - cache hit
-      const width = getCachedWidth('test', getWidth);
-      expect(width).toBe(4);
-      expect(callCount).toBe(1); // Should not increase
-    });
   });
 
   describe('getCachedTruncate', () => {
@@ -115,9 +89,7 @@ describe('lineCache', () => {
       const result = processVisibleLines(lines, maxWidth, getWidth, truncate);
       expect(result).toEqual(lines);
 
-      const stats = getLineCacheStats();
-      // 2 lines cached in width cache
-      expect(stats.widthCacheSize).toBe(2);
+      expect(getLineCacheStats().truncateCacheSize).toBe(0);
     });
 
     test('truncates lines exceeding maxWidth', () => {
@@ -135,17 +107,13 @@ describe('lineCache', () => {
   describe('clearLineCaches', () => {
     test('clears all caches', () => {
       const truncate = (s) => s;
-      const getWidth = (s) => s.length;
 
-      getCachedWidth('test', getWidth);
       getCachedTruncate('test', 10, truncate);
 
-      expect(getLineCacheStats().widthCacheSize).toBe(1);
       expect(getLineCacheStats().truncateCacheSize).toBe(1);
 
       clearLineCaches();
 
-      expect(getLineCacheStats().widthCacheSize).toBe(0);
       expect(getLineCacheStats().truncateCacheSize).toBe(0);
     });
   });

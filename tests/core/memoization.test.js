@@ -98,6 +98,17 @@ describe('memoization', () => {
       expect(result).toBe('AB');
     });
 
+    test('stacks children and skips empty outputs with a newline separator', () => {
+      const node = new TUINode('custom');
+      node.children = ['A', '', 'B'].map((text) => {
+        const child = new TUINode('text');
+        child.text = text;
+        return child;
+      });
+
+      expect(renderChildrenCached(node, (child) => child.text, '\n')).toBe('A\nB');
+    });
+
     test('caches rendered output', () => {
       const node = new TUINode('col');
       const child = new TUINode('text');
@@ -473,5 +484,23 @@ describe('memoization', () => {
         parent = parent.parent;
       }
     });
+  });
+});
+
+describe('markSelfDirty invariant', () => {
+  test('reaches the root through an already flagged parent', () => {
+    const [root, list, item, leaf] = ['root', 'virtuallist', 'col', 'text'].map(type => new TUINode(type));
+    root.appendChild(list);
+    list.appendChild(item);
+    item.appendChild(leaf);
+    // The list rendered without this (windowed out) item
+    for (const node of [root, list]) cacheOutput(node, 'cached');
+    item.childrenDirty = true;
+
+    markSelfDirty(leaf);
+
+    expect(list.childrenDirty).toBe(true);
+    expect(root.childrenDirty).toBe(true);
+    expect(root.cachedOutput).toBeNull();
   });
 });

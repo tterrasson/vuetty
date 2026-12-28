@@ -5,8 +5,43 @@
  */
 
 import Yoga from 'yoga-layout';
-import { getTerminalWidth, extractTextContent } from '@utils/renderUtils.js';
+import { measureText, extractTextContent, wrapItems, countLines } from '@utils/renderUtils.js';
 import { calculateTextHeight, calculateBigTextHeight } from '@utils/heightUtils.js';
+import { resolveDimension, isPercentage } from '@utils/dimensions.js';
+
+/**
+ * Enforce an explicit height.
+ * min/max prevent Yoga from resizing the container beyond the requested height.
+ * @returns {boolean} false when there is no usable height
+ */
+function applyExplicitHeight(yogaNode, height) {
+  if (isPercentage(height)) {
+    yogaNode.setHeightPercent(parseFloat(height));
+    return true;
+  }
+
+  const resolved = resolveDimension(height);
+  if (resolved === undefined) return false;
+
+  yogaNode.setHeight(resolved);
+  yogaNode.setMinHeight(resolved);
+  yogaNode.setMaxHeight(resolved);
+  return true;
+}
+
+/**
+ * Width available for the text of a node
+ */
+function getAvailableWidth(props, containerWidth) {
+  return resolveDimension(props.width, containerWidth) ?? props._injectedWidth ?? containerWidth;
+}
+
+/**
+ * Whether a component displays its hint, one line shown while it has the focus
+ */
+function hasHintLine({ isFocused, disabled, hint }) {
+  return Boolean(isFocused) && !disabled && hint !== false && hint !== '';
+}
 
 /**
  * Base class for component handlers
@@ -23,6 +58,15 @@ class ComponentHandler {
   applyLayout(yogaNode, tuiNode, context) {
     // Default: no-op
     return {};
+  }
+
+  /**
+   * Height of a node whose content wraps, once its width is computed
+   * (called when applyLayout() returned `hasTextBoxes`)
+   * @returns {number|null} null when the height does not depend on the width
+   */
+  measureHeight(tuiNode, width) {
+    return null;
   }
 }
 
@@ -55,14 +99,8 @@ class RowHandler extends ComponentHandler {
     }
 
     // Apply explicit height if specified
-    if (props.height !== undefined) {
-      if (typeof props.height === 'string' && props.height.endsWith('%')) {
-        yogaNode.setHeightPercent(parseFloat(props.height));
-      } else {
-        yogaNode.setHeight(props.height);
-        yogaNode.setMinHeight(props.height);
-        yogaNode.setMaxHeight(props.height);
-      }
+    if (applyExplicitHeight(yogaNode, props.height)) {
+      // Nothing else constrains the height
     } else if (props._injectedHeight !== undefined && props._injectedHeight !== null) {
       // Use injected height from parent context
       yogaNode.setMaxHeight(props._injectedHeight);
@@ -86,18 +124,9 @@ class ColHandler extends ComponentHandler {
     const props = tuiNode.props || {};
     const { containerHeight } = context;
 
-    if (props.height !== undefined) {
-      if (typeof props.height === 'string' && props.height.endsWith('%')) {
-        yogaNode.setHeightPercent(parseFloat(props.height));
-      } else {
-        // Set height, min-height and max-height to enforce the constraint
-        // This prevents Yoga from expanding the container beyond the specified height
-        yogaNode.setHeight(props.height);
-        yogaNode.setMinHeight(props.height);
-        yogaNode.setMaxHeight(props.height);
-        if (process.env.DEBUG_FLEX) {
-          console.log(`[DEBUG] ColHandler: setting height=${props.height} (min/max enforced)`);
-        }
+    if (applyExplicitHeight(yogaNode, props.height)) {
+      if (process.env.DEBUG_FLEX) {
+        console.log(`[DEBUG] ColHandler: setting height=${props.height}`);
       }
     } else if (props._injectedHeight !== undefined && props._injectedHeight !== null) {
       // Use injected height from parent context
@@ -125,7 +154,7 @@ class ColHandler extends ComponentHandler {
 class TextHandler extends ComponentHandler {
   applyLayout(yogaNode, tuiNode, context) {
     const textContent = tuiNode.text || '';
-    const textWidth = getTerminalWidth(textContent);
+    const textWidth = measureText(textContent);
     yogaNode.setWidth(textWidth);
     yogaNode.setHeight(1);
     return {};
@@ -141,19 +170,16 @@ class TextboxHandler extends ComponentHandler {
     const props = tuiNode.props || {};
     const textContent = extractTextContent(tuiNode);
 
-    let availableWidth = containerWidth;
-    if (props.width != null) {
-      availableWidth = typeof props.width === 'string' && props.width.endsWith('%')
-        ? Math.floor(containerWidth * parseFloat(props.width) / 100)
-        : props.width;
-    } else if (props._injectedWidth !== undefined && props._injectedWidth !== null) {
-      availableWidth = props._injectedWidth;
-    }
+    const availableWidth = getAvailableWidth(props, containerWidth);
 
     const textHeight = calculateTextHeight(textContent, availableWidth);
     yogaNode.setHeight(textHeight);
 
     return { hasTextBoxes: true };
+  }
+
+  measureHeight(tuiNode, width) {
+    return calculateTextHeight(extractTextContent(tuiNode), width);
   }
 }
 
@@ -202,8 +228,6 @@ class TableHandler extends ComponentHandler {
     const headers = props.headers || [];
     const rows = props.rows || [];
     const showHeader = props.showHeader !== false;
-    const isFocused = props.isFocused || false;
-    const disabled = props.disabled || false;
 
     if (headers.length === 0 && rows.length === 0) {
       let height = 3;
@@ -217,7 +241,7 @@ class TableHandler extends ComponentHandler {
       }
       height += tableHeight;
       height += 1;
-      if (isFocused && !disabled) height += 1;
+      if (hasHintLine(props)) height += 1;
       if (rows.length > tableHeight) height += 1;
       yogaNode.setHeight(height);
     }
@@ -277,9 +301,14 @@ class ButtonHandler extends ComponentHandler {
     const label = props.label || '';
     const bracketWidth = 1;
     const paddingWidth = 2;
-    const buttonWidth = (bracketWidth * 2) + paddingWidth + getTerminalWidth(label);
+    const buttonWidth = (bracketWidth * 2) + paddingWidth + measureText(label);
 
-    yogaNode.setHeight(1);
+    // The label wraps inside a button with its own width
+    const width = resolveDimension(props.width, context.containerWidth);
+    const labelHeight = width === undefined
+      ? countLines(label)
+      : calculateTextHeight(label, Math.max(1, width - bracketWidth * 2 - paddingWidth));
+    yogaNode.setHeight(Math.max(1, labelHeight) + 2);
     if (props.width === undefined && props.flex === undefined) {
       yogaNode.setWidth(buttonWidth);
     }
@@ -300,19 +329,9 @@ class TextInputHandler extends ComponentHandler {
     const maxRows = props.maxRows;
     const autoResize = props.autoResize || false;
     const text = props.text || '';
-    const hint = props.hint;
     const validationError = props.validationError;
-    const isFocused = props.isFocused || false;
-    const disabled = props.disabled || false;
 
-    let availableWidth = containerWidth;
-    if (props.width != null) {
-      availableWidth = typeof props.width === 'string' && props.width.endsWith('%')
-        ? Math.floor(containerWidth * parseFloat(props.width) / 100)
-        : props.width;
-    } else if (props._injectedWidth !== undefined && props._injectedWidth !== null) {
-      availableWidth = props._injectedWidth;
-    }
+    const availableWidth = getAvailableWidth(props, containerWidth);
 
     let effectiveRows = rows;
     if (autoResize) {
@@ -325,19 +344,15 @@ class TextInputHandler extends ComponentHandler {
     if (label) height += 1;
     if (validationError) {
       height += 1;
-    } else if (isFocused && !disabled && hint !== false && hint !== '') {
+    } else if (hasHintLine(props)) {
       height += 1;
     }
 
     yogaNode.setHeight(height);
 
-    if (props.width != null) {
-      if (typeof props.width === 'string' && props.width.endsWith('%')) {
-        yogaNode.setWidthPercent(parseFloat(props.width));
-      } else {
-        yogaNode.setWidth(props.width + 2);
-      }
-    }
+    // A fixed width is the content width, borders come on top of it
+    const contentWidth = resolveDimension(props.width);
+    if (contentWidth !== undefined) yogaNode.setWidth(contentWidth + 2);
     // Don't force width - let parent flex container control sizing
     return {};
   }
@@ -348,19 +363,17 @@ class TextInputHandler extends ComponentHandler {
  * Computes height from visible options and width from the widest option label.
  * @param {YogaNode} yogaNode - Yoga node to configure
  * @param {Object} props - Component props
- * @param {number} widthPadding - Extra columns added to the widest option label
+ * @param {number} widthPadding - Extra columns added to the widest option label, borders included
  */
 function applyVerticalListLayout(yogaNode, props, widthPadding) {
   const label = props.label || '';
   const maxHeight = props.height || 10;
   const options = props.options || [];
-  const isFocused = props.isFocused || false;
-  const disabled = props.disabled || false;
 
   const visibleOptions = options.length === 0 ? 1 : Math.min(maxHeight, options.length);
   let totalHeight = 1 + visibleOptions + 1;
   if (label) totalHeight += 1;
-  if (isFocused && !disabled) totalHeight += 1;
+  if (hasHintLine(props) && options.length > 0) totalHeight += 1;
   if (options.length > maxHeight) totalHeight += 1;
 
   yogaNode.setHeight(totalHeight);
@@ -369,46 +382,56 @@ function applyVerticalListLayout(yogaNode, props, widthPadding) {
     let maxWidth = 20;
     for (let i = 0; i < options.length; i++) {
       const optLabel = options[i].label || String(options[i].value);
-      const width = getTerminalWidth(optLabel);
+      const width = measureText(optLabel);
       if (width > maxWidth) maxWidth = width;
     }
     yogaNode.setWidth(maxWidth + widthPadding);
+    // Labels too long for the parent are truncated
+    if (props.maxWidth === undefined) yogaNode.setMaxWidthPercent(100);
   }
 }
 
-/**
- * Handler for Checkbox nodes
- */
-class CheckboxHandler extends ComponentHandler {
-  applyLayout(yogaNode, tuiNode, context) {
-    const props = tuiNode.props || {};
-    const direction = props.direction || 'vertical';
+const NO_OPTIONS_WIDTH = 'No options'.length;
 
-    if (direction === 'vertical') {
-      applyVerticalListLayout(yogaNode, props, 8);
-    } else {
-      const label = props.label || '';
-      yogaNode.setHeight(label ? 4 : 3);
-    }
-    return {};
-  }
+// '[✓] ' and the like
+const CHOICE_MARK_WIDTH = 4;
+
+function getChoiceWidths(options) {
+  return options.map(option => CHOICE_MARK_WIDTH + measureText(option.label || String(option.value)));
 }
 
 /**
- * Handler for Radiobox nodes
+ * Handler for Checkbox and Radiobox nodes
  */
-class RadioboxHandler extends ComponentHandler {
+class ChoiceListHandler extends ComponentHandler {
   applyLayout(yogaNode, tuiNode, context) {
     const props = tuiNode.props || {};
-    const direction = props.direction || 'vertical';
-
-    if (direction === 'vertical') {
+    if (props.direction !== 'horizontal') {
       applyVerticalListLayout(yogaNode, props, 8);
-    } else {
-      const label = props.label || '';
-      yogaNode.setHeight(label ? 4 : 3);
+      return {};
     }
-    return {};
+
+    yogaNode.setHeight(this.measureHeight(tuiNode, getAvailableWidth(props, context.containerWidth)));
+
+    if (props.width === undefined && props.flex === undefined) {
+      const widths = getChoiceWidths(props.options || []);
+      const spacing = (props.itemSpacing ?? 2) * Math.max(0, widths.length - 1);
+      const total = widths.reduce((sum, width) => sum + width, spacing);
+      yogaNode.setWidth(Math.max(total, NO_OPTIONS_WIDTH, measureText(props.label || '')));
+      // Too many options for the parent are wrapped
+      if (props.maxWidth === undefined) yogaNode.setMaxWidthPercent(100);
+    }
+    return { hasTextBoxes: true };
+  }
+
+  measureHeight(tuiNode, width) {
+    const props = tuiNode.props || {};
+    if (props.direction !== 'horizontal') return null;
+
+    const labelHeight = props.label ? 1 : 0;
+    const widths = getChoiceWidths(props.options || []);
+    if (widths.length === 0) return labelHeight + 1;
+    return labelHeight + wrapItems(widths, props.itemSpacing ?? 2, width).length + (hasHintLine(props) ? 1 : 0);
   }
 }
 
@@ -418,7 +441,7 @@ class RadioboxHandler extends ComponentHandler {
 class SelectInputHandler extends ComponentHandler {
   applyLayout(yogaNode, tuiNode, context) {
     const props = tuiNode.props || {};
-    applyVerticalListLayout(yogaNode, props, 4);
+    applyVerticalListLayout(yogaNode, props, 6);
     return {};
   }
 }
@@ -474,6 +497,9 @@ class TreeHandler extends ComponentHandler {
 
       let count = 0;
       for (const node of nodes) {
+        // Not rendered either
+        if (!node || typeof node !== 'object') continue;
+
         count++; // This node
         if (node.children && node.children.length > 0) {
           count += countNodes(node.children);
@@ -537,8 +563,8 @@ class ComponentHandlerRegistry {
     this.register('spacer', new SpacerHandler());
     this.register('button', new ButtonHandler());
     this.register('textinput', new TextInputHandler());
-    this.register('checkbox', new CheckboxHandler());
-    this.register('radiobox', new RadioboxHandler());
+    this.register('checkbox', new ChoiceListHandler());
+    this.register('radiobox', new ChoiceListHandler());
     this.register('selectinput', new SelectInputHandler());
     this.register('box', new BoxHandler());
     this.register('tree', new TreeHandler());

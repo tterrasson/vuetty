@@ -4,6 +4,7 @@
 
 import { test, expect, describe } from 'bun:test';
 import { TUINode, TextNode, CommentNode } from '../../src/core/node.js';
+import { canSkipRender } from '../../src/core/memoization.js';
 
 describe('TUINode', () => {
   describe('construction and initialization', () => {
@@ -62,7 +63,7 @@ describe('TUINode', () => {
 
     test('initializes with undefined render width', () => {
       const node = new TUINode('div');
-      expect(node._renderWidth).toBeUndefined();
+      expect(node.renderedWidth).toBeUndefined();
     });
 
     test('initializes click handling properties', () => {
@@ -575,71 +576,6 @@ describe('TUINode', () => {
     });
   });
 
-  describe('canSkipRender', () => {
-    test('returns false when dirty', () => {
-      const node = new TUINode('div');
-      node.isDirty = true;
-      node.childrenDirty = false;
-      node.cachedOutput = 'cached';
-
-      expect(node.canSkipRender()).toBe(false);
-    });
-
-    test('returns false when children dirty', () => {
-      const node = new TUINode('div');
-      node.isDirty = false;
-      node.childrenDirty = true;
-      node.cachedOutput = 'cached';
-
-      expect(node.canSkipRender()).toBe(false);
-    });
-
-    test('returns false when no cached output', () => {
-      const node = new TUINode('div');
-      node.isDirty = false;
-      node.childrenDirty = false;
-      node.cachedOutput = null;
-
-      expect(node.canSkipRender()).toBe(false);
-    });
-
-    test('returns false when both node and children dirty', () => {
-      const node = new TUINode('div');
-      node.isDirty = true;
-      node.childrenDirty = true;
-      node.cachedOutput = 'cached';
-
-      expect(node.canSkipRender()).toBe(false);
-    });
-
-    test('returns false when all conditions false but no cache', () => {
-      const node = new TUINode('div');
-      node.isDirty = false;
-      node.childrenDirty = false;
-      node.cachedOutput = null;
-
-      expect(node.canSkipRender()).toBe(false);
-    });
-
-    test('returns true when clean and cached', () => {
-      const node = new TUINode('div');
-      node.isDirty = false;
-      node.childrenDirty = false;
-      node.cachedOutput = 'cached';
-
-      expect(node.canSkipRender()).toBe(true);
-    });
-
-    test('returns true with any truthy cached output', () => {
-      const node = new TUINode('div');
-      node.isDirty = false;
-      node.childrenDirty = false;
-      node.cachedOutput = 'any value';
-
-      expect(node.canSkipRender()).toBe(true);
-    });
-  });
-
   describe('integration tests', () => {
     test('complex tree manipulation maintains correct relationships', () => {
       const root = new TUINode('root');
@@ -682,11 +618,11 @@ describe('TUINode', () => {
       node.childrenDirty = false;
       node.cachedOutput = 'cached';
 
-      expect(node.canSkipRender()).toBe(true);
+      expect(canSkipRender(node)).toBe(true);
 
       node.markDirty();
 
-      expect(node.canSkipRender()).toBe(false);
+      expect(canSkipRender(node)).toBe(false);
     });
 
     test('layout dirty propagates but does not affect render skip', () => {
@@ -703,7 +639,7 @@ describe('TUINode', () => {
 
       expect(parent.isLayoutDirty).toBe(true);
       // canSkipRender only checks isDirty, childrenDirty, and cachedOutput
-      expect(parent.canSkipRender()).toBe(true);
+      expect(canSkipRender(parent)).toBe(true);
     });
   });
 });
@@ -837,5 +773,47 @@ describe('CommentNode', () => {
     node.setProps({ debug: true });
 
     expect(node.props.debug).toBe(true);
+  });
+});
+
+describe('sibling lookup', () => {
+  // Deterministic pseudo-random sequence
+  const random = (() => {
+    let seed = 42;
+    return (max) => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % max;
+  })();
+
+  test('indexOfChild and childAfter stay exact across mutations', () => {
+    const parent = new TUINode('box');
+
+    for (let step = 0; step < 500; step++) {
+      const children = parent.children;
+      const action = random(4);
+      if (action === 0 && children.length > 0) {
+        parent.removeChild(children[random(children.length)]);
+      } else if (action === 1 && children.length > 1) {
+        // Move an existing child
+        const child = children[random(children.length)];
+        const anchor = children[random(children.length)];
+        if (child !== anchor) parent.insertBefore(child, anchor);
+      } else if (children.length > 0 && action === 2) {
+        parent.insertBefore(new TUINode('text'), children[random(children.length)]);
+      } else {
+        parent.appendChild(new TUINode('text'));
+      }
+
+      const probe = parent.children[random(Math.max(1, parent.children.length))];
+      if (!probe) continue;
+      const index = parent.children.indexOf(probe);
+      expect(parent.indexOfChild(probe)).toBe(index);
+      expect(parent.childAfter(probe)).toBe(parent.children[index + 1] ?? null);
+    }
+  });
+
+  test('indexOfChild returns -1 for a foreign or missing node', () => {
+    const parent = new TUINode('box');
+    parent.appendChild(new TUINode('text'));
+    expect(parent.indexOfChild(new TUINode('text'))).toBe(-1);
+    expect(parent.indexOfChild(null)).toBe(-1);
   });
 });

@@ -1,13 +1,9 @@
 // src/core/renderer.js
-import { createRenderer } from '@vue/runtime-core';
+import { createRenderer } from 'vue';
 import { TUINode, TextNode, CommentNode } from './node.js';
 import { renderToString } from './render.js';
 import { markSelfDirty } from './memoization.js';
-import { isLayoutAffectingProp } from './layoutPropRegistry.js';
-
-function isPlainObject(val) {
-  return val !== null && typeof val === 'object' && !Array.isArray(val);
-}
+import { isLayoutAffectingChange } from './layoutPropRegistry.js';
 
 /**
  * Custom Vue renderer for TUI
@@ -17,7 +13,9 @@ export function createTUIRenderer(options = {}) {
     onUpdate = () => {},
     rootContainer = null,
     beforeRender = () => {},
-    afterRender = () => {}
+    afterRender = () => {},
+    canRender = () => true,
+    onError = (error) => console.error('[Vuetty] Render error:', error)
   } = options;
 
   const renderer = createRenderer({
@@ -37,16 +35,18 @@ export function createTUIRenderer(options = {}) {
       if (node.text !== text) {
         node.setText(text);
         markSelfDirty(node);
+        node.markLayoutDirty();
+        triggerUpdate();
       }
-      triggerUpdate();
     },
 
     setElementText(node, text) {
       if (node.text !== text) {
         node.setText(text);
         markSelfDirty(node);
+        node.markLayoutDirty();
+        triggerUpdate();
       }
-      triggerUpdate();
     },
 
     insert(child, parent, anchor = null) {
@@ -84,35 +84,20 @@ export function createTUIRenderer(options = {}) {
         return;
       }
 
-      let changed = prevValue !== nextValue;
-
-      // Array comparison
-      if (!changed && Array.isArray(nextValue) && Array.isArray(prevValue)) {
-        changed = prevValue.length !== nextValue.length ||
-                  prevValue.some((v, i) => v !== nextValue[i]);
-      }
-      // Object comparison (shallow)
-      else if (!changed && isPlainObject(nextValue) && isPlainObject(prevValue)) {
-        const prevKeys = Object.keys(prevValue);
-        const nextKeys = Object.keys(nextValue);
-        changed = prevKeys.length !== nextKeys.length ||
-                  nextKeys.some(k => prevValue[k] !== nextValue[k]);
-      }
-
       if (nextValue == null) {
         delete node.props[key];
       } else {
         node.props[key] = nextValue;
       }
 
-      if (changed) {
+      // Vue also patches some props whose value did not change
+      if (prevValue !== nextValue) {
         markSelfDirty(node);
-        if (isLayoutAffectingProp(key)) {
+        if (isLayoutAffectingChange(key, prevValue, nextValue)) {
           node.markLayoutDirty();
         }
+        triggerUpdate();
       }
-
-      triggerUpdate();
     },
 
     parentNode(node) {
@@ -120,10 +105,7 @@ export function createTUIRenderer(options = {}) {
     },
 
     nextSibling(node) {
-      if (!node.parent) return null;
-      const siblings = node.parent.children;
-      const index = siblings.indexOf(node);
-      return siblings[index + 1] || null;
+      return node.parent ? node.parent.childAfter(node) : null;
     },
 
     querySelector() {
@@ -146,7 +128,9 @@ export function createTUIRenderer(options = {}) {
       } else {
         parent.appendChild(textNode);
       }
+      markSelfDirty(textNode);
       parent.invalidateChildrenCache();
+      parent.markLayoutDirty();
       triggerUpdate();
       return [textNode, textNode];
     }
@@ -171,12 +155,29 @@ export function createTUIRenderer(options = {}) {
   }
 
   function performRender() {
-    const startTime = performance.now();
-
     renderScheduled = false;
     updateNeeded = false;
 
-    if (rootContainer) {
+    // Runs in a microtask: an uncaught error here would be an unhandled
+    // rejection and kill the process
+    try {
+      renderRoot();
+    } catch (error) {
+      // Whatever is on screen may be stale: do not skip the next output
+      lastRenderOutput = '';
+      onError(error);
+    }
+
+    // Handle updates that arrived during render
+    if (updateNeeded) {
+      scheduleRender();
+    }
+  }
+
+  function renderRoot() {
+    const startTime = performance.now();
+
+    if (rootContainer && canRender()) {
       beforeRender(rootContainer);
       const output = renderToString(rootContainer);
       afterRender(rootContainer);
@@ -196,12 +197,10 @@ export function createTUIRenderer(options = {}) {
         }
       }
     }
-
-    // Handle updates that arrived during render
-    if (updateNeeded) {
-      scheduleRender();
-    }
   }
+
+  // Coalesced render pass, without repainting when the output is unchanged
+  renderer.requestUpdate = triggerUpdate;
 
   renderer.forceUpdate = () => {
     lastRenderOutput = '';

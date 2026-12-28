@@ -29,31 +29,37 @@ describe('renderHandlers', () => {
     expect(ctx.metrics).toEqual({ width: 12, height: 2 });
   });
 
-  test('getEffectiveWidth follows renderWidth -> props.width -> metrics.width precedence', () => {
+  test('getEffectiveWidth follows imposed width -> props.width -> metrics.width precedence', () => {
     const node = new TUINode('custom');
     node.props.width = 20;
     node.cachedLayoutMetrics = { width: 30 };
 
-    const ctx = new RenderContext({
-      node,
-      depth: 0,
-      absX: 0,
-      absY: 0,
-      inRow: false,
-      renderNodeFn: () => ''
-    });
+    expect(new RenderContext({ node, width: 10 }).getEffectiveWidth()).toBe(10);
 
-    node._renderWidth = 10;
-    expect(ctx.getEffectiveWidth()).toBe(10);
-
-    node._renderWidth = undefined;
+    const ctx = new RenderContext({ node });
     expect(ctx.getEffectiveWidth()).toBe(20);
+
+    node.props.width = '50%';
+    expect(ctx.getEffectiveWidth()).toBe(30);
 
     node.props.width = null;
     expect(ctx.getEffectiveWidth()).toBe(30);
 
     node.cachedLayoutMetrics = null;
     expect(ctx.getEffectiveWidth()).toBeNull();
+  });
+
+  test('getSizedProps replaces the width without modifying the node', () => {
+    const node = new TUINode('custom');
+    node.props = { width: 20, label: 'x' };
+
+    expect(new RenderContext({ node, width: 10 }).getSizedProps()).toEqual({ width: 10, label: 'x' });
+    expect(new RenderContext({ node }).getSizedProps(5)).toEqual({ width: 5, label: 'x' });
+    expect(new RenderContext({ node }).getSizedProps(null)).toBe(node.props);
+    expect(node.props).toEqual({ width: 20, label: 'x' });
+
+    node.props.width = '50%';
+    expect(new RenderContext({ node }).getSizedProps(null).width).toBeNull();
   });
 
   test('renderChild delegates to renderNode with default inherited coordinates', () => {

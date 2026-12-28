@@ -14,15 +14,30 @@ export function canSkipRender(node) {
 
 /**
  * Render children with caching - avoids re-joining if unchanged
+ *
+ * @param {TUINode} node - Parent node
+ * @param {Function} renderChildFn - Renders one child to a string
+ * @param {string} separator - '' concatenates inline content (default),
+ *   '\n' stacks children vertically and skips those without output
  */
-export function renderChildrenCached(node, renderChildFn) {
+export function renderChildrenCached(node, renderChildFn, separator = '') {
   if (!node.children || node.children.length === 0) {
     return '';
   }
 
-  // Fast path: no children dirty and cache exists
+  // Fast path: no children dirty and cache exists.
+  // Clickable children must still be visited to register their position.
   if (!node.childrenDirty && node.cachedChildrenOutput !== null) {
-    return node.cachedChildrenOutput;
+    let hasClickableChild = false;
+    for (let i = 0; i < node.children.length; i++) {
+      if (node.children[i].cachedClickRegions) {
+        hasClickableChild = true;
+        break;
+      }
+    }
+    if (!hasClickableChild) {
+      return node.cachedChildrenOutput;
+    }
   }
 
   const children = node.children;
@@ -41,7 +56,9 @@ export function renderChildrenCached(node, renderChildFn) {
 
   // Only join if something changed
   if (anyChanged || node.cachedChildrenOutput === null) {
-    node.cachedChildrenOutput = outputs.join('');
+    node.cachedChildrenOutput = separator
+      ? outputs.filter(Boolean).join(separator)
+      : outputs.join('');
   }
 
   node.childrenDirty = false;
@@ -71,10 +88,10 @@ export function markSelfDirty(node) {
   node.isDirty = true;
   node.cachedOutput = null;
 
-  // Propagate childrenDirty up the tree
+  // Always go up to the root: an already flagged parent does not imply flagged
+  // ancestors (a windowed parent consumes its flag without rendering every child)
   let parent = node.parent;
   while (parent) {
-    if (parent.childrenDirty) break; // Already flagged
     parent.childrenDirty = true;
     parent.cachedOutput = null;
     parent = parent.parent;
@@ -97,8 +114,15 @@ export function invalidateCache(node, recursive = false) {
     node.cachedOutput = null;
     node.cachedChildrenOutput = null;
     node.cachedLayoutMetrics = null;
+    node.cachedClickRegions = null;
+    node.cachedDimensions = null;
+    node.isLayoutDirty = true;
+    node.parent?.markLayoutDirty();
     return;
   }
+
+  // Metrics are only recomputed from the root
+  node.parent?.markLayoutDirty();
 
   // Recursive mode: use iterative BFS to avoid stack overflow
   const queue = [node];
@@ -118,6 +142,9 @@ export function invalidateCache(node, recursive = false) {
     current.cachedOutput = null;
     current.cachedChildrenOutput = null;
     current.cachedLayoutMetrics = null;
+    current.cachedClickRegions = null;
+    current.cachedDimensions = null;
+    current.isLayoutDirty = true;
 
     const children = current.children;
     if (children) {

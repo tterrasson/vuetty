@@ -175,4 +175,23 @@ describe('createTUIRenderer', () => {
     expect(captureRenderComplete.mock.calls[0][0].rootContainer).toBe(root);
     expect(typeof captureRenderComplete.mock.calls[0][0].duration).toBe('number');
   });
+
+  test('does not schedule a render when nothing changed', async () => {
+    const root = new TUINode('root');
+    const beforeRender = mock(() => {});
+    const renderer = createTUIRenderer({ rootContainer: root, beforeRender });
+
+    // Vue always patches `value`, even when it is the same
+    renderer.render(h('box', { value: 'same' }, 'text'), root);
+    await flushRender();
+    expect(beforeRender).toHaveBeenCalledTimes(1);
+
+    renderer.render(h('box', { value: 'same' }, 'text'), root);
+    await flushRender();
+    expect(beforeRender).toHaveBeenCalledTimes(1);
+
+    renderer.render(h('box', { value: 'other' }, 'text'), root);
+    await flushRender();
+    expect(beforeRender).toHaveBeenCalledTimes(2);
+  });
 });

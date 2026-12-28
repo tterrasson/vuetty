@@ -130,18 +130,36 @@ export const DEFAULT_THEME = {
   }
 };
 
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 /**
- * Deep merge utility for objects
+ * Deep copy a theme, so that mutating the copy never affects the original
+ */
+export function cloneTheme(value) {
+  if (Array.isArray(value)) return value.map(cloneTheme);
+  if (!isObject(value)) return value;
+
+  const result = {};
+  for (const key of Object.keys(value)) {
+    result[key] = cloneTheme(value[key]);
+  }
+  return result;
+}
+
+/**
+ * Deep merge utility for objects - the result shares no reference with its inputs
  */
 function deepMerge(target, source) {
-  const result = { ...target };
+  const result = cloneTheme(target);
 
   for (const key in source) {
     if (source[key] !== undefined && source[key] !== null) {
-      if (typeof source[key] === 'object' && !Array.isArray(source[key])) {
-        result[key] = deepMerge(target[key] || {}, source[key]);
+      if (isObject(source[key])) {
+        result[key] = deepMerge(isObject(target[key]) ? target[key] : {}, source[key]);
       } else {
-        result[key] = source[key];
+        result[key] = cloneTheme(source[key]);
       }
     }
   }
@@ -167,7 +185,7 @@ function deepMerge(target, source) {
  */
 export function createTheme(userTheme = {}) {
   if (!userTheme || typeof userTheme !== 'object') {
-    return { ...DEFAULT_THEME };
+    return cloneTheme(DEFAULT_THEME);
   }
 
   return deepMerge(DEFAULT_THEME, userTheme);

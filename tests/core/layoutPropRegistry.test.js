@@ -1,6 +1,9 @@
 // tests/core/layoutPropRegistry.test.js
 import { describe, it, expect } from 'bun:test';
-import { LAYOUT_AFFECTING_PROPS, isLayoutAffectingProp } from '../../src/core/layoutPropRegistry.js';
+import { LAYOUT_AFFECTING_PROPS, isLayoutAffectingChange, isLayoutAffectingProp } from '../../src/core/layoutPropRegistry.js';
+import { componentHandlerRegistry } from '../../src/core/componentHandlers.js';
+import { YogaLayoutEngine } from '../../src/core/layoutEngine.js';
+import { TUINode } from '../../src/core/node.js';
 import { getLayoutPropNames } from '../../src/core/layoutProps.js';
 
 describe('layoutPropRegistry', () => {
@@ -46,9 +49,9 @@ describe('layoutPropRegistry', () => {
     it('should have expected size (core + universal + visual state + component-specific)', () => {
       // This test will fail if categories change, forcing us to update
       const coreLayoutPropsCount = getLayoutPropNames().length; // 27
-      const universalPropsCount = 6; // border, borderStyle, responsive, _injectedWidth, _viewportVersion, text
+      const universalPropsCount = 7; // border, borderStyle, responsive, _injectedWidth, _injectedHeight, _viewportVersion, text
       const visualStatePropsCount = 5; // label, hint, validationError, isFocused, disabled
-      const componentSpecificPropsCount = 20; // rows, headers, virtualization props, etc.
+      const componentSpecificPropsCount = 22; // rows, headers, virtualization props, etc.
 
       const expectedTotal = coreLayoutPropsCount + universalPropsCount + visualStatePropsCount + componentSpecificPropsCount;
       expect(LAYOUT_AFFECTING_PROPS.size).toBe(expectedTotal);
@@ -191,4 +194,41 @@ describe('layoutPropRegistry', () => {
       });
     });
   });
+
+  describe('isLayoutAffectingChange', () => {
+    it('only considers whether there is a background, not its color', () => {
+      expect(isLayoutAffectingChange('bg', undefined, 'red')).toBe(true);
+      expect(isLayoutAffectingChange('bg', 'red', null)).toBe(true);
+      expect(isLayoutAffectingChange('bg', 'red', 'blue')).toBe(false);
+      expect(isLayoutAffectingChange('width', 1, 2)).toBe(true);
+    });
+  });
+});
+
+describe('props read by the layout engine', () => {
+  const variants = [
+    {},
+    { label: 'l', isFocused: true, options: [{ value: 1 }], rows: [[1]], headers: ['h'], text: 't', autoResize: true },
+    { border: false, bg: 'red', padding: 1, width: 10, height: 10, direction: 'horizontal' }
+  ];
+
+  for (const type of componentHandlerRegistry.handlers.keys()) {
+    it(`${type}: every one of them invalidates the layout`, () => {
+      const read = new Set();
+
+      for (const props of variants) {
+        const node = new TUINode(type);
+        node.props = new Proxy(props, {
+          get(target, key) {
+            read.add(key);
+            return target[key];
+          }
+        });
+        new YogaLayoutEngine().computeLayout(node, 80, 24);
+      }
+
+      const missing = [...read].filter(key => !isLayoutAffectingChange(key, undefined, 'x'));
+      expect(missing).toEqual([]);
+    });
+  }
 });

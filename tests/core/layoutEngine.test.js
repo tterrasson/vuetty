@@ -3,87 +3,16 @@
  * Tests the actual logic in layoutEngine.js, not Yoga itself
  */
 
-import { test, expect, describe, beforeEach, mock } from 'bun:test';
+import { test, expect, describe, beforeEach, afterAll, mock } from 'bun:test';
 import { YogaLayoutEngine } from '../../src/core/layoutEngine.js';
 
-// Mock LayoutCache with proper cache statistics tracking
-class MockLayoutCache {
-  constructor() {
-    this.layoutCache = new Map();
-    this.textMeasurementCache = new Map();
-    this.hits = 0;
-    this.misses = 0;
-  }
+// mock.restore() does not undo mock.module(), and mocking also rewrites the
+// live namespaces: snapshot the real exports so afterAll can put them back.
+const realYogaModule = { ...(await import('yoga-layout')) };
 
-  getStats() {
-    return {
-      layoutCacheSize: this.layoutCache.size,
-      layoutHits: this.hits,
-      layoutMisses: this.misses,
-      textMeasurements: this.textMeasurementCache.size,
-      textCacheMaxSize: 10000
-    };
-  }
-
-  get(key) {
-    if (this.layoutCache.has(key)) {
-      this.hits++;
-      return this.layoutCache.get(key);
-    }
-    this.misses++;
-    return null;
-  }
-
-  set(key, value) {
-    this.layoutCache.set(key, value);
-  }
-
-  clear() {
-    this.layoutCache.clear();
-    this.textMeasurementCache.clear();
-    this.hits = 0;
-    this.misses = 0;
-  }
-
-  clearAll() {
-    this.clear();
-  }
-
-  getLayoutMetrics(node, cacheKey) {
-    const key = `${node.type}:${cacheKey}`;
-    return this.get(key);
-  }
-
-  setLayoutMetrics(node, cacheKey, metrics) {
-    const key = `${node.type}:${cacheKey}`;
-    this.set(key, metrics);
-  }
-
-  measureText(text) {
-    return this.textMeasurementCache.get(text);
-  }
-
-  setMeasurement(text, width) {
-    this.textMeasurementCache.set(text, width);
-  }
-
-  hasMeasurement(text) {
-    return this.textMeasurementCache.has(text);
-  }
-
-  invalidateLayoutMetrics() {
-    // In real implementation this uses WeakMap, here we just clear relevant entries
-    // For the mock, we can skip this or clear the entire cache
-  }
-}
-
-const mockLayoutCacheInstance = new MockLayoutCache();
-
-// Mock the layoutCache module
-mock.module('../../src/core/layoutCache.js', () => ({
-  layoutCache: mockLayoutCacheInstance,
-  LayoutCache: MockLayoutCache
-}));
+afterAll(() => {
+  mock.module('yoga-layout', () => realYogaModule);
+});
 
 // Mock yoga-layout module with minimal implementation
 const mockYogaNodes = new WeakMap();
@@ -114,6 +43,7 @@ const createMockYogaNode = () => {
     setHeightPercent: mock(() => {}),
     setMinWidth: mock(() => {}),
     setMaxWidth: mock(() => {}),
+    setMaxWidthPercent: mock(() => {}),
     setMinHeight: mock(() => {}),
     setMaxHeight: mock(() => {}),
     setPadding: mock(() => {}),
@@ -182,101 +112,6 @@ describe('YogaLayoutEngine - Helper Functions', () => {
 
   beforeEach(() => {
     engine = new YogaLayoutEngine();
-  });
-
-  describe('generateContentHash', () => {
-    test('generates different hashes for different content', () => {
-      const node1 = {
-        type: 'box',
-        text: 'Hello',
-        props: { width: 10 },
-        children: []
-      };
-
-      const node2 = {
-        type: 'box',
-        text: 'World',
-        props: { width: 10 },
-        children: []
-      };
-
-      const layout1 = engine.computeLayout(node1, 80, 24);
-      const layout2 = engine.computeLayout(node2, 80, 24);
-
-      // Different text should cause cache miss and recomputation
-      expect(layout1).toBeDefined();
-      expect(layout2).toBeDefined();
-    });
-
-    test('generates same hash for identical content', () => {
-      const node = {
-        type: 'box',
-        text: 'Same',
-        props: { width: 10 },
-        children: []
-      };
-
-      // First computation
-      const layout1 = engine.computeLayout(node, 80, 24);
-
-      // Second computation with same node should use cache
-      const layout2 = engine.computeLayout(node, 80, 24);
-
-      expect(layout1).toBe(layout2); // Same reference = cache hit
-    });
-
-    test('includes children in hash', () => {
-      const node1 = {
-        type: 'col',
-        props: {},
-        children: [
-          { type: 'text', text: 'Child1', props: {}, children: [] }
-        ]
-      };
-
-      const node2 = {
-        type: 'col',
-        props: {},
-        children: [
-          { type: 'text', text: 'Child2', props: {}, children: [] }
-        ]
-      };
-
-      engine.computeLayout(node1, 80, 24);
-      const cacheSize1 = engine.cache.getStats().layoutCacheSize;
-
-      engine.computeLayout(node2, 80, 24);
-      const cacheSize2 = engine.cache.getStats().layoutCacheSize;
-
-      // Different children should create different cache entries
-      expect(cacheSize2).toBeGreaterThan(cacheSize1);
-    });
-
-    test('only hashes layout-affecting props', () => {
-      const node1 = {
-        type: 'box',
-        props: { width: 10, color: 'red' }, // color doesn't affect layout
-        children: []
-      };
-
-      const node2 = {
-        type: 'box',
-        props: { width: 10, color: 'blue' }, // different color, same layout
-        children: []
-      };
-
-      // Clear cache
-      engine.clearCache();
-
-      engine.computeLayout(node1, 80, 24);
-      const stats1 = engine.cache.getStats();
-
-      engine.computeLayout(node2, 80, 24);
-      const stats2 = engine.cache.getStats();
-
-      // Same layout-affecting props should reuse cache (color ignored)
-      expect(stats2.layoutHits).toBeGreaterThan(stats1.layoutHits);
-    });
   });
 
   describe('calculateTextHeight logic', () => {
@@ -510,41 +345,24 @@ describe('YogaLayoutEngine - Layout Computation', () => {
       });
     });
 
-    test('caches layout results', () => {
-      const node = {
-        type: 'box',
-        props: { width: 40 },
-        children: []
-      };
+    test('reuses the metrics of a clean tree', () => {
+      const node = { type: 'box', props: { width: 40 }, children: [] };
 
-      engine.computeLayout(node, 80, 24);
-      const stats1 = engine.cache.getStats();
+      const first = engine.computeLayout(node, 80, 24);
 
-      engine.computeLayout(node, 80, 24);
-      const stats2 = engine.cache.getStats();
-
-      expect(stats2.layoutHits).toBeGreaterThan(stats1.layoutHits);
+      expect(engine.computeLayout(node, 80, 24)).toBe(first);
     });
 
-    test('invalidates cache when content changes', () => {
-      const node = {
-        type: 'textbox',
-        text: 'Original',
-        props: {},
-        children: []
-      };
+    test('recomputes a tree marked dirty', () => {
+      const node = { type: 'textbox', text: 'Original', props: {}, children: [] };
 
-      engine.computeLayout(node, 80, 24);
-      const cacheSize1 = engine.cache.getStats().layoutCacheSize;
+      const first = engine.computeLayout(node, 80, 24);
+      node.isLayoutDirty = true;
 
-      node.text = 'Changed';
-      engine.computeLayout(node, 80, 24);
-      const cacheSize2 = engine.cache.getStats().layoutCacheSize;
-
-      expect(cacheSize2).toBeGreaterThan(cacheSize1);
+      expect(engine.computeLayout(node, 80, 24)).not.toBe(first);
     });
 
-    test('clears layout dirty flag on cache hit', () => {
+    test('clears layout dirty flag', () => {
       const node = {
         type: 'box',
         props: {},
@@ -579,7 +397,7 @@ describe('YogaLayoutEngine - Layout Computation', () => {
       expect(() => engine.computeLayout(node, 80, 24)).not.toThrow();
     });
 
-    test('different container sizes create different cache entries', () => {
+    test('recomputes when the container size changes', () => {
       const node = {
         type: 'box',
         props: {},
@@ -620,7 +438,7 @@ describe('YogaLayoutEngine - Layout Computation', () => {
       // Width should be set via Yoga
     });
 
-    test('button has height 1', () => {
+    test('button has height 3, borders included', () => {
       const node = {
         type: 'button',
         props: { label: 'Click me' },
@@ -628,7 +446,7 @@ describe('YogaLayoutEngine - Layout Computation', () => {
       };
 
       const metrics = engine.computeLayout(node, 80, 24);
-      expect(metrics.height).toBe(1);
+      expect(metrics.height).toBe(3);
     });
 
     test('newline height based on count', () => {
@@ -1065,68 +883,6 @@ describe('YogaLayoutEngine - Tree Operations', () => {
     });
   });
 
-  describe('restoreCachedMetrics', () => {
-    test('restores metrics to node', () => {
-      const node = {
-        type: 'box',
-        props: {},
-        children: []
-      };
-
-      const metrics = {
-        width: 40,
-        height: 20,
-        x: 10,
-        y: 5,
-        children: []
-      };
-
-      engine.restoreCachedMetrics(node, metrics);
-
-      expect(node.cachedLayoutMetrics).toBe(metrics);
-    });
-
-    test('restores metrics to children recursively', () => {
-      const node = {
-        type: 'col',
-        props: {},
-        children: [
-          { type: 'box', props: {}, children: [] },
-          { type: 'text', text: 'Test', props: {}, children: [] }
-        ]
-      };
-
-      const childMetrics1 = { width: 20, height: 10, x: 0, y: 0, children: [] };
-      const childMetrics2 = { width: 20, height: 10, x: 0, y: 10, children: [] };
-      const metrics = {
-        width: 80,
-        height: 24,
-        x: 0,
-        y: 0,
-        children: [childMetrics1, childMetrics2]
-      };
-
-      engine.restoreCachedMetrics(node, metrics);
-
-      expect(node.children[0].cachedLayoutMetrics).toBe(childMetrics1);
-      expect(node.children[1].cachedLayoutMetrics).toBe(childMetrics2);
-    });
-
-    test('early exits if metrics already match', () => {
-      const metrics = { width: 80, height: 24, x: 0, y: 0, children: [] };
-      const node = {
-        type: 'box',
-        props: {},
-        children: [],
-        cachedLayoutMetrics: metrics
-      };
-
-      engine.restoreCachedMetrics(node, metrics);
-
-      expect(node.cachedLayoutMetrics).toBe(metrics);
-    });
-  });
-
   describe('invalidateLayout', () => {
     test('marks node as dirty', () => {
       const node = {
@@ -1173,54 +929,13 @@ describe('YogaLayoutEngine - Cache Management', () => {
     engine.clearCache();
   });
 
-  test('clears entire cache', () => {
-    const node = {
-      type: 'box',
-      props: {},
-      children: []
-    };
-
-    engine.computeLayout(node, 80, 24);
-    expect(engine.cache.getStats().layoutCacheSize).toBeGreaterThan(0);
+  test('clearCache forces the next layout to be recomputed', () => {
+    const node = { type: 'box', props: {}, children: [] };
+    const first = engine.computeLayout(node, 80, 24);
 
     engine.clearCache();
-    expect(engine.cache.getStats().layoutCacheSize).toBe(0);
-  });
 
-  test('tracks cache hits and misses', () => {
-    const node = {
-      type: 'box',
-      props: { width: 40 },
-      children: []
-    };
-
-    engine.clearCache();
-    const stats0 = engine.cache.getStats();
-
-    // First call = miss
-    engine.computeLayout(node, 80, 24);
-    const stats1 = engine.cache.getStats();
-
-    // Second call = hit
-    engine.computeLayout(node, 80, 24);
-    const stats2 = engine.cache.getStats();
-
-    expect(stats1.layoutMisses).toBeGreaterThan(stats0.layoutMisses);
-    expect(stats2.layoutHits).toBeGreaterThan(stats1.layoutHits);
-  });
-
-  test('separate cache entries for different dimensions', () => {
-    const node = {
-      type: 'box',
-      props: {},
-      children: []
-    };
-
-    engine.computeLayout(node, 80, 24);
-    engine.computeLayout(node, 100, 30);
-
-    const stats = engine.cache.getStats();
-    expect(stats.layoutCacheSize).toBeGreaterThanOrEqual(2);
+    expect(engine.computeLayout(node, 80, 24)).not.toBe(first);
   });
 });
 

@@ -4,20 +4,30 @@
  * Each component registers its own render handler
  */
 
+import { resolveDimension } from '@utils/dimensions.js';
+
 /**
  * Context passed to render handlers
  * Provides everything a component needs to render itself
  */
 export class RenderContext {
-  constructor({ node, depth, absX, absY, inRow, renderNodeFn }) {
+  constructor({ node, depth, absX, absY, inRow, width, height, pass, renderNodeFn }) {
     this.node = node;
     this.depth = depth;
     this.absX = absX;
     this.absY = absY;
     this.inRow = inRow;
+    // Size imposed by the parent (Row/Col), undefined when it does not impose any
+    this.imposedWidth = width;
+    this.imposedHeight = height;
+    this._pass = pass;
     this._renderNode = renderNodeFn;
   }
 
+  /**
+   * Props as set by the component. The width to draw may differ, see
+   * getEffectiveWidth() and getSizedProps().
+   */
   get props() {
     return this.node.props || {};
   }
@@ -35,14 +45,30 @@ export class RenderContext {
   }
 
   /**
-   * Get effective width for this node
-   * Checks _renderWidth, props.width, and cachedLayoutMetrics in order
+   * Width to draw this node with: the one imposed by the parent, else the width
+   * prop, else the width computed by the layout
+   * (a percentage is resolved by the layout, hence read from the metrics)
+   * @returns {number|null} null when unknown
    */
   getEffectiveWidth() {
-    if (this.node._renderWidth !== undefined) return this.node._renderWidth;
-    if (this.node.props?.width != null) return this.node.props.width;
+    if (this.imposedWidth !== undefined) return this.imposedWidth;
+    const width = resolveDimension(this.node.props?.width);
+    if (width !== undefined) return width;
     if (this.metrics?.width) return this.metrics.width;
     return null;
+  }
+
+  /**
+   * Props with the width to draw instead of the width prop. The node is never
+   * modified.
+   * @param {number|null} [width] - null keeps the prop, unless it is a string
+   *   (percentage) no renderer could use
+   * @returns {Object}
+   */
+  getSizedProps(width = this.getEffectiveWidth()) {
+    const { props } = this;
+    if (width === null && typeof props.width !== 'string') return props;
+    return { ...props, width };
   }
 
   /**
@@ -52,6 +78,8 @@ export class RenderContext {
    * @param {number} options.parentAbsX - Override parent absolute X
    * @param {number} options.yOffset - Y offset from parent
    * @param {boolean} options.inRow - Whether inside a Row
+   * @param {number} options.width - Width imposed to the child
+   * @param {number} options.height - Height imposed to the child
    * @returns {string} Rendered output
    */
   renderChild(child, options = {}) {
@@ -59,7 +87,10 @@ export class RenderContext {
       parentAbsX: options.parentAbsX ?? this.absX,
       parentAbsY: this.absY,
       yOffset: options.yOffset ?? 0,
-      inRow: options.inRow ?? this.inRow
+      inRow: options.inRow ?? this.inRow,
+      width: options.width,
+      height: options.height,
+      pass: this._pass
     });
   }
 }

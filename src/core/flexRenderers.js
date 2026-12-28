@@ -1,7 +1,8 @@
 // src/core/flexRenderers.js
 
-import { getTerminalWidth } from '@utils/renderUtils.js';
+import { measureText, getSpaces, countLines } from '@utils/renderUtils.js';
 import { adjustToHeight } from '@utils/heightUtils.js';
+import { isPercentage, resolveDimension } from '@utils/dimensions.js';
 import { RenderHandler, renderHandlerRegistry } from './renderHandlers.js';
 
 /**
@@ -9,7 +10,8 @@ import { RenderHandler, renderHandlerRegistry } from './renderHandlers.js';
  * @param {TUINode} node - Row node
  * @param {number} depth - Rendering depth
  * @param {Function} renderNode - Render function: (child, depth, options) => string
- *                                options.rowY = Y position for this row
+ *   options.yOffset: lines above the child, gaps and padding included
+ *   options.width, options.height: size imposed to the child, if any
  * @returns {string} Rendered output
  */
 export function renderFlexRow(node, depth, renderNode) {
@@ -48,43 +50,13 @@ export function renderFlexRow(node, depth, renderNode) {
     if (child.type === 'comment') continue;
 
     const childMetrics = metrics.children[childIndex++];
-
-    if (!childMetrics) {
-      // Pass yOffset for click tracking (padding top offset)
-      items.push({
-        rendered: renderNode(child, depth + 1, { yOffset: effectivePaddingTop }),
-        x: 0,
-        width: 0,
-        height: 1,
-        y: 0
-      });
-      continue;
-    }
-
-    const shouldConstrainWidth = childMetrics.width > 0 && (
-      child.type === 'col' ||
-      child.type === 'box' ||
-      child.props.flex !== undefined ||
-      child.props.width !== undefined
-    );
-
-    // Pass yOffset to callback for accurate Y tracking
-    const rendered = shouldConstrainWidth
-      ? renderNodeWithConstrainedWidth(
-          child,
-          childMetrics.width,
-          depth + 1,
-          renderNode,
-          { yOffset: effectivePaddingTop }
-        )
-      : renderNode(child, depth + 1, { yOffset: effectivePaddingTop });
-
     items.push({
-      rendered,
-      x: childMetrics.x,
-      y: childMetrics.y,
-      width: childMetrics.width,
-      height: childMetrics.height
+      child,
+      metrics: childMetrics,
+      rendered: '',
+      x: childMetrics?.x ?? 0,
+      y: childMetrics?.y ?? 0,
+      height: childMetrics?.height ?? 1
     });
   }
 
@@ -92,17 +64,23 @@ export function renderFlexRow(node, depth, renderNode) {
   const responsive = node.props?.responsive;
   const wrapEnabled = flexWrap === 'wrap' || flexWrap === 'wrap-reverse' || responsive;
 
-  let result;
-  if (wrapEnabled && items.length > 1) {
-    const rows = groupItemsByRow(items);
-    if (rows.length > 1) {
-      result = renderMultipleRows(rows);
-    } else {
-      result = renderSingleRow(items);
+  // Lines are known before rendering, so that each child gets the Y offset of
+  // the line it is drawn on (needed for click tracking)
+  const rows = wrapEnabled && items.length > 1 ? groupItemsByRow(items) : [items];
+  if (rows.length === 1) rows[0] = items;
+
+  const lines = [];
+  for (const rowItems of rows) {
+    if (rows.length > 1) rowItems.sort((a, b) => a.x - b.x);
+
+    const options = { yOffset: effectivePaddingTop + lines.length };
+    for (const item of rowItems) {
+      item.rendered = renderRowItem(item, depth + 1, renderNode, options);
     }
-  } else {
-    result = renderSingleRow(items);
+    for (const line of mergeRowItemsToLines(rowItems)) lines.push(line);
   }
+
+  const result = lines.join('\n');
 
   return applyVerticalPadding(result, effectivePaddingTop, effectivePaddingBottom);
 }
@@ -112,10 +90,12 @@ export function renderFlexRow(node, depth, renderNode) {
  * @param {TUINode} node - Col node
  * @param {number} depth - Rendering depth
  * @param {Function} renderNode - Render function: (child, depth, options) => string
- *                                options.yOffset = cumulative Y offset including gaps
+ *   options.yOffset: lines above the child, gaps and padding included
+ *   options.width, options.height: size imposed to the child, if any
+ * @param {number} [width] - Width imposed by the parent of the column
  * @returns {string} Rendered output
  */
-export function renderFlexCol(node, depth, renderNode) {
+export function renderFlexCol(node, depth, renderNode, width) {
   const {
     gap = 0,
     paddingTop,
@@ -140,12 +120,10 @@ export function renderFlexCol(node, depth, renderNode) {
     return '';
   }
 
-  const explicitWidth = node.props?.width;
-  const injectedWidth = node.props?._injectedWidth;
-  const renderWidth = node._renderWidth;
-  const parentWidth = explicitWidth !== null && explicitWidth !== undefined
-    ? explicitWidth
-    : (renderWidth !== undefined ? renderWidth : injectedWidth);
+  const explicitWidth = isPercentage(node.props?.width)
+    ? node.cachedLayoutMetrics?.width
+    : resolveDimension(node.props?.width);
+  const parentWidth = explicitWidth ?? width ?? node.props?._injectedWidth;
 
   const metrics = node.cachedLayoutMetrics || { children: [] };
 
@@ -169,7 +147,7 @@ export function renderFlexCol(node, depth, renderNode) {
     if (!childMetrics) {
       const rendered = renderNode(child, depth + 1, { yOffset: cumulativeY });
       outputs.push(rendered);
-      cumulativeY += countLinesSimple(rendered);
+      cumulativeY += countLines(rendered) || 1;
       continue;
     }
 
@@ -184,48 +162,26 @@ export function renderFlexCol(node, depth, renderNode) {
       child.type === 'row'
     );
 
-    const childWidth = parentWidth !== null && parentWidth !== undefined
+    // A child with its own width keeps it, whatever the width of the column
+    const hasOwnWidth = childProps.width !== null && childProps.width !== undefined;
+    const childWidth = parentWidth !== null && parentWidth !== undefined && !hasOwnWidth
       ? parentWidth
       : childMetrics.width;
 
-    const hasTargetHeightInjection = shouldConstrainHeight && (child.type === 'box' || child.type === 'row');
+    const options = { yOffset: cumulativeY, width: childWidth };
 
-    if (hasTargetHeightInjection) {
-      const originalTargetHeight = child.props._targetHeight;
-      const hadTargetHeight = '_targetHeight' in child.props;
-      child.props._targetHeight = childMetrics.height;
+    // Boxes and rows lay their content out in the imposed height, the output of
+    // the others is adjusted to it
+    const fitsHeightItself = child.type === 'box' || child.type === 'row';
+    if (shouldConstrainHeight && fitsHeightItself) options.height = childMetrics.height;
 
-      if (originalTargetHeight !== childMetrics.height && child.cachedOutput !== null) {
-        child.isDirty = true;
-        child.cachedOutput = null;
-      }
-
-      let rendered;
-      try {
-        // Pass yOffset for accurate click tracking
-        rendered = renderNodeWithDimensions(child, childWidth, depth + 1, renderNode, { yOffset: cumulativeY });
-      } finally {
-        if (hadTargetHeight) {
-          child.props._targetHeight = originalTargetHeight;
-        } else {
-          delete child.props._targetHeight;
-        }
-      }
-
-      outputs.push(rendered);
-      cumulativeY += countLinesSimple(rendered);
-      continue;
-    }
-
-    // Pass yOffset for accurate click tracking
-    const rendered = renderNodeWithDimensions(child, childWidth, depth + 1, renderNode, { yOffset: cumulativeY });
-
-    const finalOutput = (shouldConstrainHeight && !hasTargetHeightInjection)
+    const rendered = renderNode(child, depth + 1, options);
+    const output = shouldConstrainHeight && !fitsHeightItself
       ? adjustToHeight(rendered, childMetrics.height)
       : rendered;
 
-    outputs.push(finalOutput);
-    cumulativeY += countLinesSimple(finalOutput);
+    outputs.push(output);
+    cumulativeY += countLines(output) || 1;
   }
 
   // Join with gap
@@ -240,32 +196,13 @@ export function renderFlexCol(node, depth, renderNode) {
   return applyVerticalPadding(result, effectivePaddingTop, effectivePaddingBottom);
 }
 
-function countLinesSimple(str) {
-  if (!str) return 0;
-  let count = 1;
-  for (let i = 0; i < str.length; i++) {
-    if (str.charCodeAt(i) === 10) count++;
-  }
-  return count;
-}
-
 // Helper functions
 
 // Apply vertical padding around already-rendered content
 function applyVerticalPadding(result, paddingTop, paddingBottom) {
   if (paddingTop <= 0 && paddingBottom <= 0) return result;
-
-  const lines = result ? result.split('\n') : [];
-
-  for (let i = 0; i < paddingTop; i++) {
-    lines.unshift('');
-  }
-
-  for (let i = 0; i < paddingBottom; i++) {
-    lines.push('');
-  }
-
-  return lines.join('\n');
+  if (!result) return '\n'.repeat(Math.max(0, paddingTop + paddingBottom - 1));
+  return '\n'.repeat(Math.max(0, paddingTop)) + result + '\n'.repeat(Math.max(0, paddingBottom));
 }
 
 // Merge horizontally-positioned rendered items into output lines
@@ -293,12 +230,12 @@ function mergeRowItemsToLines(items) {
       const targetX = item.x;
 
       if (targetX > currentX) {
-        line += ' '.repeat(targetX - currentX);
+        line += getSpaces(targetX - currentX);
         currentX = targetX;
       }
 
       line += contentLine;
-      currentX += getTerminalWidth(contentLine);
+      currentX += measureText(contentLine);
     }
 
     outputLines[lineIndex] = line;
@@ -334,52 +271,15 @@ function groupItemsByRow(items) {
   return rows;
 }
 
-function renderMultipleRows(rows) {
-  const allLines = [];
+function renderRowItem({ child, metrics }, depth, renderNode, options) {
+  const shouldConstrainWidth = metrics?.width > 0 && (
+    child.type === 'col' ||
+    child.type === 'box' ||
+    child.props.flex !== undefined ||
+    child.props.width !== undefined
+  );
 
-  for (let r = 0; r < rows.length; r++) {
-    const rowItems = rows[r];
-    rowItems.sort((a, b) => a.x - b.x);
-    allLines.push(...mergeRowItemsToLines(rowItems));
-  }
-
-  return allLines.join('\n');
-}
-
-function renderSingleRow(items) {
-  return mergeRowItemsToLines(items).join('\n');
-}
-
-function renderNodeWithConstrainedWidth(node, width, depth, renderNode, options = {}) {
-  const prevRenderWidth = node._renderWidth;
-  node._renderWidth = width;
-
-  if (prevRenderWidth !== width && node.cachedOutput !== null) {
-    node.isDirty = true;
-    node.cachedOutput = null;
-  }
-
-  try {
-    return renderNode(node, depth, options);
-  } finally {
-    node._renderWidth = prevRenderWidth;
-  }
-}
-
-function renderNodeWithDimensions(node, width, depth, renderNode, options = {}) {
-  const hasOriginalWidth = 'width' in node.props;
-  const originalWidth = node.props.width;
-
-  node.props.width = width;
-  try {
-    return renderNode(node, depth, options);
-  } finally {
-    if (hasOriginalWidth) {
-      node.props.width = originalWidth;
-    } else {
-      delete node.props.width;
-    }
-  }
+  return renderNode(child, depth, shouldConstrainWidth ? { ...options, width: metrics.width } : options);
 }
 
 /**
@@ -387,17 +287,8 @@ function renderNodeWithDimensions(node, width, depth, renderNode, options = {}) 
  */
 class RowRenderHandler extends RenderHandler {
   render(ctx) {
-    const { node, depth, absX } = ctx;
-
-    return renderFlexRow(node, depth, (child, _d, childOptions = {}) => {
-      const childYOffset = childOptions.yOffset || 0;
-
-      return ctx.renderChild(child, {
-        parentAbsX: absX,
-        yOffset: childYOffset,
-        inRow: true
-      });
-    });
+    return renderFlexRow(ctx.node, ctx.depth, (child, _depth, options) =>
+      ctx.renderChild(child, { ...options, inRow: true }));
   }
 }
 
@@ -406,17 +297,8 @@ class RowRenderHandler extends RenderHandler {
  */
 class ColRenderHandler extends RenderHandler {
   render(ctx) {
-    const { node, depth, absX } = ctx;
-
-    return renderFlexCol(node, depth, (child, _d, childOptions = {}) => {
-      const childYOffset = childOptions.yOffset || 0;
-
-      return ctx.renderChild(child, {
-        parentAbsX: absX,
-        yOffset: childYOffset,
-        inRow: false
-      });
-    });
+    return renderFlexCol(ctx.node, ctx.depth, (child, _depth, options) =>
+      ctx.renderChild(child, { ...options, inRow: false }), ctx.imposedWidth);
   }
 }
 

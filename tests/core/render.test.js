@@ -1,22 +1,17 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { TUINode } from '../../src/core/node.js';
-import { getRenderStats, renderNode, renderToString } from '../../src/core/render.js';
-import {
-  startPositionTracking,
-  stopPositionTracking
-} from '../../src/core/renderContext.js';
+import { renderNode, renderToString } from '../../src/core/render.js';
+import { RenderPass } from '../../src/core/renderPass.js';
 import { renderHandlerRegistry } from '../../src/core/renderHandlers.js';
 
 const CUSTOM_HANDLER_TYPE = 'unit-test-render-handler';
 
 describe('render core', () => {
   beforeEach(() => {
-    stopPositionTracking();
     renderHandlerRegistry.unregister(CUSTOM_HANDLER_TYPE);
   });
 
   afterEach(() => {
-    stopPositionTracking();
     renderHandlerRegistry.unregister(CUSTOM_HANDLER_TYPE);
   });
 
@@ -67,19 +62,16 @@ describe('render core', () => {
     node.isDirty = false;
     node.childrenDirty = false;
 
-    const statsBefore = getRenderStats();
-
-    startPositionTracking();
+    const pass = new RenderPass();
     const output = renderNode(node, 1, {
       parentAbsX: 3,
       parentAbsY: 4,
-      yOffset: 5
+      yOffset: 5,
+      pass
     });
-    const regions = stopPositionTracking();
-    const statsAfter = getRenderStats();
 
     expect(output).toBe('ok\nxy');
-    expect(regions).toEqual([{
+    expect(pass.clickRegions).toEqual([{
       componentId: 'cached-btn',
       x: 5,
       y: 9,
@@ -89,8 +81,7 @@ describe('render core', () => {
       nodeType: 'cached'
     }]);
 
-    expect(statsAfter.totalNodes).toBe(statsBefore.totalNodes + 1);
-    expect(statsAfter.skippedNodes).toBe(statsBefore.skippedNodes + 1);
+    expect(pass.stats).toMatchObject({ totalNodes: 1, skippedNodes: 1 });
   });
 
   test('renderNode falls back to cached layout metrics for empty cached output', () => {
@@ -102,15 +93,15 @@ describe('render core', () => {
     node.isDirty = false;
     node.childrenDirty = false;
 
-    startPositionTracking();
+    const pass = new RenderPass();
     const output = renderNode(node, 0, {
       parentAbsX: 2,
-      parentAbsY: 1
+      parentAbsY: 1,
+      pass
     });
-    const regions = stopPositionTracking();
 
     expect(output).toBe('');
-    expect(regions).toEqual([{
+    expect(pass.clickRegions).toEqual([{
       componentId: 'empty-btn',
       x: 3,
       y: 1,
@@ -141,7 +132,6 @@ describe('render core', () => {
     root.appendChild(second);
 
     const output = renderToString(root);
-    const stats = getRenderStats();
 
     expect(output).toBe('line1\nline2\n');
     expect(root._clickRegions).toEqual([{
@@ -153,14 +143,65 @@ describe('render core', () => {
       depth: 0,
       nodeType: 'text'
     }]);
-    expect(stats.totalNodes).toBeGreaterThan(0);
-    expect(stats.lastRenderTime).toBeGreaterThanOrEqual(0);
+    expect(root._renderStats).toMatchObject({ totalNodes: 2, skippedNodes: 0 });
+    expect(root._renderStats.renderTime).toBeGreaterThanOrEqual(0);
   });
 
-  test('getRenderStats returns a copy', () => {
-    const stats = getRenderStats();
-    stats.totalNodes = -1;
+  test('an output rendered for another size is not reused', () => {
+    renderHandlerRegistry.register(CUSTOM_HANDLER_TYPE, {
+      render: (ctx) => `${ctx.getEffectiveWidth()}x${ctx.imposedHeight}`
+    });
+    const node = new TUINode(CUSTOM_HANDLER_TYPE);
+    node.props.width = 9;
 
-    expect(getRenderStats().totalNodes).not.toBe(-1);
+    expect(renderNode(node, 0, { width: 20, height: 2 })).toBe('20x2');
+    expect(renderNode(node, 0, { width: 30, height: 2 })).toBe('30x2');
+    expect(renderNode(node, 0, { width: 30, height: 3 })).toBe('30x3');
+    expect(renderNode(node)).toBe('9xundefined');
+    expect(node.props).toEqual({ width: 9 });
+  });
+
+  test('a render started during another one does not disturb it', () => {
+    const clickable = (id) => {
+      const node = new TUINode('text');
+      node.text = id;
+      node.clickable = true;
+      node.componentId = id;
+      return node;
+    };
+    const inner = new TUINode('root');
+    inner.appendChild(clickable('inner'));
+    renderHandlerRegistry.register(CUSTOM_HANDLER_TYPE, { render: () => renderToString(inner).trim() });
+
+    const outer = new TUINode('root');
+    outer.appendChild(clickable('before'));
+    outer.appendChild(new TUINode(CUSTOM_HANDLER_TYPE));
+    outer.appendChild(clickable('after'));
+    renderToString(outer);
+
+    expect(outer._clickRegions.map(region => region.componentId)).toEqual(['before', 'after']);
+    expect(inner._clickRegions.map(region => region.componentId)).toEqual(['inner']);
+    expect(outer._renderStats.totalNodes).toBe(3);
+  });
+
+  test('a failed render leaves no region behind for the next one', () => {
+    let fail = true;
+    renderHandlerRegistry.register(CUSTOM_HANDLER_TYPE, {
+      render: () => {
+        if (fail) throw new Error('boom');
+        return 'ok';
+      }
+    });
+    const root = new TUINode('root');
+    const node = new TUINode(CUSTOM_HANDLER_TYPE);
+    node.clickable = true;
+    node.componentId = 'btn';
+    root.appendChild(node);
+
+    expect(() => renderToString(root)).toThrow('boom');
+    fail = false;
+    renderToString(root);
+
+    expect(root._clickRegions).toHaveLength(1);
   });
 });

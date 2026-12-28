@@ -36,30 +36,16 @@ export class LogUpdate {
   }
 
   /**
-   * Detect which lines changed and where
+   * Count the lines that differ
    * @private
    */
-  _detectChangeRegion(newLines, prevLines) {
+  _countChangedLines(newLines, prevLines) {
     const maxLines = Math.max(newLines.length, prevLines.length);
-    let firstChanged = -1;
-    let lastChanged = -1;
-    let totalChanged = 0;
-
+    let count = 0;
     for (let i = 0; i < maxLines; i++) {
-      if (newLines[i] !== prevLines[i]) {
-        if (firstChanged === -1) firstChanged = i;
-        lastChanged = i;
-        totalChanged++;
-      }
+      if (newLines[i] !== prevLines[i]) count++;
     }
-
-    if (totalChanged === 0) return null;
-
-    return {
-      firstChanged,
-      lastChanged,
-      totalChanged
-    };
+    return count;
   }
 
   /**
@@ -77,10 +63,9 @@ export class LogUpdate {
     const newLineCount = newLines.length;
     const prevLineCount = prevLines.length;
 
-    // Detect change region
-    const changeRegion = this._detectChangeRegion(newLines, prevLines);
+    const changedCount = this._countChangedLines(newLines, prevLines);
 
-    if (!changeRegion) {
+    if (changedCount === 0) {
       // No changes at all - early return
       this.previousLines = newLines;
       this.previousLineCount = newLineCount;
@@ -93,7 +78,7 @@ export class LogUpdate {
     if (prevLineCount === 0 || Math.abs(newLineCount - prevLineCount) > 20) {
       this._fullRedraw(newLines);
     } else {
-      this._incrementalUpdate(newLines, prevLines);
+      this._incrementalUpdate(newLines, prevLines, changedCount);
     }
 
     this.bufferParts.push(SYNC_END);
@@ -115,16 +100,10 @@ export class LogUpdate {
     this.bufferParts.push(CLEAR_BELOW);
   }
 
-  _incrementalUpdate(newLines, prevLines) {
+  _incrementalUpdate(newLines, prevLines, changedCount) {
     const newLen = newLines.length;
     const prevLen = prevLines.length;
     const maxLines = Math.max(newLen, prevLen);
-
-    // Count changes
-    let changedCount = 0;
-    for (let i = 0; i < maxLines; i++) {
-      if (newLines[i] !== prevLines[i]) changedCount++;
-    }
 
     // Too many changes - full redraw faster
     if (changedCount > maxLines * 0.7) {
@@ -147,12 +126,6 @@ export class LogUpdate {
     if (newLen < prevLen) {
       this.bufferParts.push(LogUpdate.cursorTo(newLen), CLEAR_BELOW);
     }
-  }
-
-  renderScroll(content) {
-    // For now, delegate to standard render
-    // The scroll delta could be used for DECSTBM scroll region optimization in the future
-    this.render(content);
   }
 
   /**

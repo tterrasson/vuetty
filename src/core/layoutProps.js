@@ -1,4 +1,4 @@
-// src/composables/useLayoutProps.js
+// src/core/layoutProps.js
 /**
  * Common layout props that can be applied to any component
  * These props are handled by the Yoga layout engine
@@ -183,16 +183,17 @@ export const boxProps = {
   ...marginProps
 };
 
+const LAYOUT_PROP_NAMES = new Set(Object.keys(layoutProps));
+
 /**
  * Extract only the layout prop values from a props object
  * Useful for passing to enhanced props without duplicating other props
  */
 export function extractLayoutProps(props) {
-  const layoutPropNames = new Set(Object.keys(layoutProps));
   const extracted = {};
 
   for (const key in props) {
-    if (layoutPropNames.has(key) && props[key] !== null && props[key] !== undefined) {
+    if (LAYOUT_PROP_NAMES.has(key) && props[key] !== null && props[key] !== undefined) {
       extracted[key] = props[key];
     }
   }

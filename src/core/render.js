@@ -1,81 +1,36 @@
 // src/core/render.js
 import { canSkipRender, cacheOutput, renderChildrenCached } from './memoization.js';
-import {
-  registerClickRegion,
-  isPositionTrackingEnabled,
-  startPositionTracking,
-  stopPositionTracking
-} from './renderContext.js';
-import { getTerminalWidth } from '@utils/renderUtils.js';
+import { RenderPass } from './renderPass.js';
+import { countLines, measureText } from '@utils/renderUtils.js';
 import { renderHandlerRegistry, RenderContext } from './renderHandlers.js';
 
-// Import all components to trigger their auto-registration
-import '@components/Divider.js';
-import '@components/Spinner.js';
-import '@components/Spacer.js';
-import '@components/Newline.js';
-import '@components/ProgressBar.js';
-import '@components/Table.js';
-import '@components/Image.js';
-import '@components/Tree.js';
-import '@components/Box.js';
-import '@components/TextBox.js';
-import '@components/BigText.js';
-import '@components/Gradient.js';
-import '@components/TextInput.js';
-import '@components/SelectInput.js';
-import '@components/Checkbox.js';
-import '@components/Radiobox.js';
-import '@components/Button.js';
-import '@components/Tabs.js';
-import '@components/VirtualList.js';
 import './flexRenderers.js';
-
-// ============================================================
-// Render Stats
-// ============================================================
-export const renderStats = {
-  totalNodes: 0,
-  skippedNodes: 0,
-  lastRenderTime: 0
-};
 
 // ============================================================
 // Utility Functions
 // ============================================================
 
-function countLines(str) {
-  if (!str) return 0;
-  let count = 1;
-  for (let i = 0; i < str.length; i++) {
-    if (str.charCodeAt(i) === 10) count++;
-  }
-  return count;
-}
+/**
+ * Width and height of an output, kept on the node as long as it renders the same
+ */
+function measureOutput(node, output) {
+  if (node.cachedDimensions?.output === output) return node.cachedDimensions;
 
-function calculateOutputDimensions(output) {
-  if (!output) return { width: 0, height: 0 };
-
-  const lines = output.split('\n');
-  const height = lines.length;
-
-  let maxWidth = 0;
-  for (const line of lines) {
-    const lineWidth = getTerminalWidth(line);
-    if (lineWidth > maxWidth) {
-      maxWidth = lineWidth;
-    }
+  let width = 0;
+  let height = 0;
+  for (const line of output.split('\n')) {
+    width = Math.max(width, measureText(line));
+    height++;
   }
 
-  return { width: maxWidth, height };
+  node.cachedDimensions = { output, width, height };
+  return node.cachedDimensions;
 }
 
 /**
  * Register a clickable node
  */
-function registerClickableNode(node, absX, absY, depth, output = null) {
-  if (!isPositionTrackingEnabled()) return;
-
+function registerClickableNode(pass, node, absX, absY, depth, output, index) {
   const props = node.props || {};
   const isClickable = props._clickable || node.clickable;
   const componentId = props._componentId || node.componentId;
@@ -87,7 +42,7 @@ function registerClickableNode(node, absX, absY, depth, output = null) {
 
   // Always calculate dimensions from output if available (most accurate)
   if (output) {
-    const dims = calculateOutputDimensions(output);
+    const dims = measureOutput(node, output);
     width = dims.width;
     height = dims.height;
   } else {
@@ -98,7 +53,7 @@ function registerClickableNode(node, absX, absY, depth, output = null) {
   }
 
   if (width > 0 && height > 0) {
-    registerClickRegion({
+    pass.registerClickRegion({
       componentId,
       x: Math.round(absX),
       y: Math.round(absY),
@@ -106,7 +61,7 @@ function registerClickableNode(node, absX, absY, depth, output = null) {
       height: Math.round(height),
       depth,
       nodeType: node.type
-    });
+    }, index);
   }
 }
 
@@ -124,6 +79,9 @@ function registerClickableNode(node, absX, absY, depth, output = null) {
  * @param {number} options.parentAbsY - Parent's absolute Y
  * @param {number} options.yOffset - Additional Y offset from parent (for gaps/padding)
  * @param {boolean} options.inRow - Whether inside a Row
+ * @param {number} options.width - Width imposed by the parent (Row/Col), if any
+ * @param {number} options.height - Height imposed by the parent (Row/Col), if any
+ * @param {RenderPass} options.pass - Render pass this node belongs to
  */
 export function renderNode(node, depth = 0, options = {}) {
   if (!node) return '';
@@ -132,10 +90,13 @@ export function renderNode(node, depth = 0, options = {}) {
     parentAbsX = 0,
     parentAbsY = 0,
     yOffset = 0,
-    inRow = false
+    inRow = false,
+    width,
+    height,
+    pass = new RenderPass()
   } = options;
 
-  renderStats.totalNodes++;
+  pass.stats.totalNodes++;
 
   if (node.type === 'comment') return '';
 
@@ -148,17 +109,29 @@ export function renderNode(node, depth = 0, options = {}) {
   const absX = parentAbsX + relX;
   const absY = parentAbsY + yOffset;
 
+  // An output rendered under other constraints is stale
+  if (node.renderedWidth !== width || node.renderedHeight !== height) {
+    node.renderedWidth = width;
+    node.renderedHeight = height;
+    node.isDirty = true;
+    node.cachedOutput = null;
+  }
+
   // Memoization check
   if (canSkipRender(node)) {
-    renderStats.skippedNodes++;
+    pass.stats.skippedNodes++;
 
-    const cachedOutput = node.cachedOutput;
+    // The whole subtree is skipped: put its regions back at the current position
+    if (node.cachedClickRegions) {
+      pass.replayClickRegions(node.cachedClickRegions, absX, absY);
+    } else {
+      registerClickableNode(pass, node, absX, absY, depth, node.cachedOutput);
+    }
 
-    // Register at calculated position
-    registerClickableNode(node, absX, absY, depth, cachedOutput);
-
-    return cachedOutput;
+    return node.cachedOutput;
   }
+
+  const regionStart = pass.clickRegions.length;
 
   // Create render context
   const ctx = new RenderContext({
@@ -167,6 +140,9 @@ export function renderNode(node, depth = 0, options = {}) {
     absX,
     absY,
     inRow,
+    width,
+    height,
+    pass,
     renderNodeFn: renderNode
   });
 
@@ -184,42 +160,52 @@ export function renderNode(node, depth = 0, options = {}) {
         parentAbsX: absX,
         parentAbsY: absY,
         yOffset: innerYOffset,
-        inRow
+        inRow,
+        pass
       });
 
       // Prefer cached line count when available to avoid rescanning strings
       innerYOffset += child.actualRenderedHeight ?? countLines(childOut);
       return childOut;
-    });
+    }, '\n');
     output = node.text || childrenOutput;
   }
 
   // Track rendered height
   node.actualRenderedHeight = countLines(output);
 
-  // Register clickable region
-  registerClickableNode(node, absX, absY, depth, output);
+  // Register clickable region, below the ones of its children
+  registerClickableNode(pass, node, absX, absY, depth, output, regionStart);
+  node.cachedClickRegions = pass.captureClickRegions(regionStart, absX, absY);
 
   cacheOutput(node, output);
   return output;
 }
 
 /**
- * Main render function
+ * Main render function.
+ * Leaves the clickable regions and the statistics of the pass on the root, as
+ * `_clickRegions` and `_renderStats`.
  */
 export function renderToString(root) {
   if (!root) return '';
 
-  renderStats.totalNodes = 0;
-  renderStats.skippedNodes = 0;
-
+  const pass = new RenderPass();
   const startTime = performance.now();
 
-  // Start tracking click regions
-  startPositionTracking();
-
-  // Render tree
   let result;
+  try {
+    result = renderRootContent(root, pass);
+  } finally {
+    pass.stats.renderTime = performance.now() - startTime;
+    root._clickRegions = pass.clickRegions;
+    root._renderStats = pass.stats;
+  }
+
+  return result.endsWith('\n') ? result : result + '\n';
+}
+
+function renderRootContent(root, pass) {
   if (root.children?.length > 0) {
     const outputs = [];
     let cumulativeY = 0;
@@ -232,7 +218,8 @@ export function renderToString(root) {
         parentAbsX: 0,
         parentAbsY: 0,
         yOffset: cumulativeY,
-        inRow: false
+        inRow: false,
+        pass
       });
 
       if (output) {
@@ -241,25 +228,14 @@ export function renderToString(root) {
       }
     }
 
-    result = outputs.join('\n');
-  } else {
-    result = renderNode(root, 0, {
-      parentAbsX: 0,
-      parentAbsY: 0,
-      yOffset: 0,
-      inRow: false
-    });
+    return outputs.join('\n');
   }
 
-  // Stop tracking and store regions
-  const clickRegions = stopPositionTracking();
-  root._clickRegions = clickRegions;
-
-  renderStats.lastRenderTime = performance.now() - startTime;
-
-  return result.endsWith('\n') ? result : result + '\n';
-}
-
-export function getRenderStats() {
-  return { ...renderStats };
+  return renderNode(root, 0, {
+    parentAbsX: 0,
+    parentAbsY: 0,
+    yOffset: 0,
+    inRow: false,
+    pass
+  });
 }

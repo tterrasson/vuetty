@@ -31,7 +31,7 @@ const coreLayoutProps = new Set(getLayoutPropNames());
  * Universal props that always affect layout
  * - border/borderStyle: add visual space around components
  * - responsive: triggers viewport-based layout adjustments
- * - _injectedWidth/_viewportVersion: internal reactive layout flags
+ * - _injectedWidth/_injectedHeight/_viewportVersion: internal reactive layout flags
  * - text: TextNode content changes affect layout
  */
 const universalLayoutProps = new Set([
@@ -39,6 +39,7 @@ const universalLayoutProps = new Set([
   'borderStyle',
   'responsive',
   '_injectedWidth',
+  '_injectedHeight',
   '_viewportVersion',
   'text'
 ]);
@@ -65,8 +66,9 @@ const visualStateProps = new Set([
  * - rows/headers/options/showHeader: Table component layout
  * - minRows/maxRows/autoResize: TextInput multiline behavior
  * - imageLines: Image component height
+ * - data: Tree component height
  * - count/lines: Various components that render lists
- * - direction: Component orientation
+ * - direction/itemSpacing: Component orientation
  * - font/length: Text measurement props
  * - itemHeight/overscan/scrollOffset/window bounds: VirtualList layout
  */
@@ -79,9 +81,11 @@ const componentSpecificProps = new Set([
   'maxRows',
   'autoResize',
   'imageLines',
+  'data',
   'count',
   'lines',
   'direction',
+  'itemSpacing',
   'font',
   'length',
   'itemHeight',
@@ -105,13 +109,6 @@ export const LAYOUT_AFFECTING_PROPS = new Set([
 ]);
 
 /**
- * Array form of LAYOUT_AFFECTING_PROPS.
- * Array iteration is significantly faster than Set iteration, which matters
- * because generateContentHash walks this list for every node on every layout.
- */
-export const LAYOUT_AFFECTING_PROPS_LIST = Array.from(LAYOUT_AFFECTING_PROPS);
-
-/**
  * Check if a prop change affects layout
  * Used by renderer.js to determine if node.markLayoutDirty() should be called
  *
@@ -120,4 +117,19 @@ export const LAYOUT_AFFECTING_PROPS_LIST = Array.from(LAYOUT_AFFECTING_PROPS);
  */
 export function isLayoutAffectingProp(propName) {
   return LAYOUT_AFFECTING_PROPS.has(propName);
+}
+
+/**
+ * Check if changing a prop from one value to another affects layout.
+ * Adding or removing a background does (a borderless Box gets vertical padding
+ * with it), switching from one color to another does not.
+ *
+ * @param {string} propName - The prop name to check
+ * @param {*} prevValue
+ * @param {*} nextValue
+ * @returns {boolean} True if the change affects layout
+ */
+export function isLayoutAffectingChange(propName, prevValue, nextValue) {
+  if (propName === 'bg') return !prevValue !== !nextValue;
+  return isLayoutAffectingProp(propName);
 }
