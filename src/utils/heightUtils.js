@@ -4,7 +4,9 @@
  */
 
 import figlet from 'figlet';
-import { getTerminalWidth } from './renderUtils.js';
+import { measureText } from './renderUtils.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 
 /**
  * Adjusts output to match target height by padding or truncating
@@ -45,7 +47,7 @@ export function calculateTextHeight(text, maxWidth) {
 
   const hasNewlines = text.indexOf('\n') !== -1;
   if (!hasNewlines) {
-    const textWidth = getTerminalWidth(text);
+    const textWidth = measureText(text);
     if (textWidth <= maxWidth) return 1;
     return Math.ceil(textWidth / maxWidth);
   }
@@ -60,7 +62,7 @@ export function calculateTextHeight(text, maxWidth) {
       continue;
     }
 
-    const textWidth = getTerminalWidth(paragraph);
+    const textWidth = measureText(paragraph);
     if (textWidth <= maxWidth) {
       totalLines += 1;
     } else {
@@ -72,8 +74,8 @@ export function calculateTextHeight(text, maxWidth) {
 }
 
 // Cache to store calculated heights (font + text -> height)
-const heightCache = new Map();
-const CACHE_SIZE = 20;
+const heightCache = new LRUCache(20);
+cacheRegistry.register({ name: 'bigTextHeight', clear: () => heightCache.clear(), stats: () => ({ size: heightCache.size, maxSize: heightCache.maxSize }) });
 
 /**
  * Calculate BigText height by measuring actual figlet output
@@ -89,9 +91,8 @@ export function calculateBigTextHeight(text, font = 'Standard') {
   const cacheKey = `${font}:${text}`;
 
   // Check cache first
-  if (heightCache.has(cacheKey)) {
-    return heightCache.get(cacheKey);
-  }
+  const cached = heightCache.get(cacheKey);
+  if (cached !== null) return cached;
 
   let height;
   try {
@@ -130,12 +131,6 @@ export function calculateBigTextHeight(text, font = 'Standard') {
     }
   }
 
-  // Cache result (with size limit)
-  if (heightCache.size >= CACHE_SIZE) {
-    // Remove oldest entry (first key)
-    const firstKey = heightCache.keys().next().value;
-    heightCache.delete(firstKey);
-  }
   heightCache.set(cacheKey, height);
 
   return height;

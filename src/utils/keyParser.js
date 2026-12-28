@@ -73,6 +73,23 @@ const ANSI_KEY_MAP = {
 };
 
 /**
+ * Final character of a modifier sequence (\x1b[1;<modifier>X) to key name
+ */
+const MODIFIED_KEY_MAP = {
+  'A': KEY_UP,
+  'B': KEY_DOWN,
+  'C': KEY_RIGHT,
+  'D': KEY_LEFT,
+  'H': KEY_HOME,
+  'F': KEY_END,
+};
+
+const NAVIGATION_KEYS = new Set([
+  KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
+  KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN
+]);
+
+/**
  * Parse a key input string into a normalized key object
  * NOTE: Only Ctrl and Shift modifiers are reliably detected across terminals.
  * Alt/Option produces special characters on Mac by default, but works as ESC prefix when
@@ -90,17 +107,7 @@ export function parseKey(str) {
     const modCode = parseInt(modifierMatch[1], 10);
     const keyChar = modifierMatch[2];
 
-    // Map key character to key name
-    const keyMap = {
-      'A': KEY_UP,
-      'B': KEY_DOWN,
-      'C': KEY_RIGHT,
-      'D': KEY_LEFT,
-      'H': KEY_HOME,
-      'F': KEY_END,
-    };
-
-    const baseKey = keyMap[keyChar] || 'unknown';
+    const baseKey = MODIFIED_KEY_MAP[keyChar] || 'unknown';
 
     // Decode modifier bits (1-based, so subtract 1 to get 0-based bitmask)
     // modCode: 2=shift(1), 5=ctrl(4), 6=shift+ctrl(5)
@@ -116,7 +123,7 @@ export function parseKey(str) {
   }
 
   // Check if it's a known ANSI sequence
-  if (ANSI_KEY_MAP[str]) {
+  if (Object.hasOwn(ANSI_KEY_MAP, str)) {
     const hasShiftModifier = str.includes(';2');
     // Shift+Enter sends \n (0x0a), Enter sends \r (0x0d)
     const isShiftEnter = str === '\n';
@@ -200,10 +207,7 @@ export function isPrintable(parsedKey) {
  * Check if a key is a navigation key
  */
 export function isNavigation(parsedKey) {
-  return [
-    KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
-    KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN
-  ].includes(parsedKey.key);
+  return NAVIGATION_KEYS.has(parsedKey.key);
 }
 
 /**

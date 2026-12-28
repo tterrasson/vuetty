@@ -1,7 +1,9 @@
 // src/utils/renderUtils.js
 import chalk from 'chalk';
 import stringWidth from 'string-width';
-import { layoutCache } from '@core/layoutCache.js';
+import { textMeasurementCache } from '@infra/textMeasurementCache.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 import { getChalkColorChain, getChalkBgChain } from '@utils/colorUtils.js';
 
 // Terminal ANSI control sequences
@@ -86,25 +88,19 @@ export function stripAnsi(str) {
 }
 
 /**
- * Calculate terminal display width
+ * Measure the display width of a text, in terminal columns
  */
-export function getTerminalWidth(text) {
-  const cached = layoutCache.measureText(text);
-  if (cached !== null && cached !== undefined) return cached;
+export function measureText(text) {
+  const cached = textMeasurementCache.get(text);
+  if (cached !== null) return cached;
 
   const width = stringWidth(text);
-  layoutCache.setMeasurement(text, width);
+  textMeasurementCache.set(text, width);
 
   return width;
 }
 
-/**
- * Truncate text preserving ANSI codes
- * Adds reset code at end if truncation occurs with active styles
- */
-export function truncateWithAnsi(text, maxWidth) {
-  if (!text || maxWidth <= 0) return '';
-
+function truncateWithAnsiInternal(text, maxWidth) {
   let visualWidth = 0;
   let result = '';
   let i = 0;
@@ -151,14 +147,23 @@ export function truncateWithAnsi(text, maxWidth) {
     result += '\x1b[0m';
   }
 
-  return result;
+  return { text: result, width: visualWidth };
+}
+
+/**
+ * Truncate text preserving ANSI codes
+ * Adds reset code at end if truncation occurs with active styles
+ */
+export function truncateWithAnsi(text, maxWidth) {
+  if (!text || maxWidth <= 0) return '';
+  return truncateWithAnsiInternal(text, maxWidth).text;
 }
 
 /**
  * Pad line to target width
  */
 export function padLineToWidth(line, targetWidth, align = 'left') {
-  const currentWidth = getTerminalWidth(line);
+  const currentWidth = measureText(line);
   const padding = targetWidth - currentWidth;
 
   if (padding <= 0) return line;
@@ -176,6 +181,64 @@ export function padLineToWidth(line, targetWidth, align = 'left') {
 }
 
 /**
+ * Pad or truncate a label to an exact terminal display width.
+ * Unlike String.padEnd/substring, this is safe for wide characters
+ * (CJK, emoji) and never splits surrogate pairs.
+ *
+ * @param {string} label - Label to pad/truncate
+ * @param {number} maxWidth - Target display width (<= 0 yields '')
+ * @returns {string} Label occupying exactly maxWidth columns (or '')
+ */
+export function padLabelToWidth(label, maxWidth) {
+  if (maxWidth <= 0) return '';
+
+  const width = measureText(label);
+  if (width <= maxWidth) {
+    return width < maxWidth ? label + getSpaces(maxWidth - width) : label;
+  }
+
+  // A wide character cut at the edge leaves one column to fill
+  const truncated = truncateWithAnsiInternal(label, maxWidth);
+  return truncated.width < maxWidth
+    ? truncated.text + getSpaces(maxWidth - truncated.width)
+    : truncated.text;
+}
+
+/**
+ * Count the number of lines in a rendered string output.
+ *
+ * @param {string} str - Rendered output
+ * @returns {number} Line count (0 for empty input)
+ */
+export function countLines(str) {
+  if (!str) return 0;
+  let count = 1;
+  for (let i = 0; i < str.length; i++) {
+    if (str.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
+
+/**
+ * Describe the visible part of a scrolled content
+ *
+ * @param {number} offset - Index of the first visible line
+ * @param {number} visibleCount - Height of the viewport
+ * @param {number} total - Number of lines
+ * @returns {{ start: number, end: number, percent: number }} First and last
+ *   visible lines (1-indexed), and scroll progress
+ */
+export function getScrollRange(offset, visibleCount, total) {
+  const maxOffset = Math.max(1, total - visibleCount);
+  const percent = Math.min(100, Math.max(0, Math.round((offset / maxOffset) * 100)));
+  return {
+    start: total === 0 ? 0 : offset + 1,
+    end: Math.min(offset + visibleCount, total),
+    percent
+  };
+}
+
+/**
  * Wrap text to fit width
  */
 export function wrapText(text, maxWidth) {
@@ -186,7 +249,7 @@ export function wrapText(text, maxWidth) {
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx];
-    const lineWidth = getTerminalWidth(line);
+    const lineWidth = measureText(line);
 
     if (lineWidth <= maxWidth) {
       wrappedLines.push(line);
@@ -208,7 +271,7 @@ export function wrapText(text, maxWidth) {
           wrappedLines.push(remaining);
           break;
         }
-      } else if (getTerminalWidth(remaining) <= maxWidth) {
+      } else if (measureText(remaining) <= maxWidth) {
         wrappedLines.push(remaining);
         break;
       }
@@ -335,8 +398,8 @@ export function wrapText(text, maxWidth) {
 
 // Cached style chains: building a chalk chain allocates several objects,
 // and applyStyles runs for every styled node on every render.
-const styleChainCache = new Map();
-const MAX_STYLE_CHAIN_CACHE = 100;
+const styleChainCache = new LRUCache(100);
+cacheRegistry.register({ name: 'textStyles', clear: () => styleChainCache.clear(), stats: () => ({ size: styleChainCache.size, maxSize: styleChainCache.maxSize }) });
 
 /**
  * Apply text styles using chalk
@@ -357,7 +420,7 @@ export function applyStyles(text, props) {
     '|' + (props.bg || '');
 
   let styled = styleChainCache.get(chainKey);
-  if (styled === undefined) {
+  if (styled === null) {
     styled = chalk;
 
     if (props.bold) styled = styled.bold;
@@ -377,14 +440,37 @@ export function applyStyles(text, props) {
       if (bgChain) styled = bgChain;
     }
 
-    if (styleChainCache.size >= MAX_STYLE_CHAIN_CACHE) {
-      const firstKey = styleChainCache.keys().next().value;
-      styleChainCache.delete(firstKey);
-    }
     styleChainCache.set(chainKey, styled);
   }
 
   return styled(text);
+}
+
+/**
+ * Distribute items side by side over lines, starting a new one when full
+ * @param {number[]} widths - Width of each item
+ * @param {number} spacing - Columns between two items
+ * @param {number} maxWidth - Width of a line; a wider item is alone on its line
+ * @returns {number[][]} Indexes of the items of each line
+ */
+export function wrapItems(widths, spacing, maxWidth) {
+  const lines = [];
+  let currentLine = null;
+  let lineWidth = 0;
+
+  for (let i = 0; i < widths.length; i++) {
+    const width = widths[i];
+    if (currentLine !== null && lineWidth + spacing + width <= maxWidth) {
+      currentLine.push(i);
+      lineWidth += spacing + width;
+    } else {
+      currentLine = [i];
+      lines.push(currentLine);
+      lineWidth = width;
+    }
+  }
+
+  return lines;
 }
 
 /**

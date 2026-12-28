@@ -5,36 +5,36 @@
 import { test, expect, describe } from 'bun:test';
 import chalk from 'chalk';
 import {
-  getTerminalWidth,
+  measureText,
   truncateWithAnsi,
   applyStyles,
   wrapText
 } from '../../src/utils/renderUtils.js';
 
 describe('renderUtils', () => {
-  describe('getTerminalWidth', () => {
+  describe('measureText', () => {
     test('returns width of plain text', () => {
-      expect(getTerminalWidth('Hello')).toBe(5);
+      expect(measureText('Hello')).toBe(5);
     });
 
     test('returns width of empty string', () => {
-      expect(getTerminalWidth('')).toBe(0);
+      expect(measureText('')).toBe(0);
     });
 
     test('ignores ANSI codes when calculating width', () => {
       const colored = '\x1b[31mHello\x1b[0m';
-      expect(getTerminalWidth(colored)).toBe(5);
+      expect(measureText(colored)).toBe(5);
     });
 
     test('handles text with multiple ANSI codes', () => {
       const text = '\x1b[1m\x1b[31mBold Red\x1b[0m';
-      expect(getTerminalWidth(text)).toBe(8);
+      expect(measureText(text)).toBe(8);
     });
 
     test('handles emoji correctly', () => {
       // Emojis typically have width of 2
       const text = '🚀';
-      const width = getTerminalWidth(text);
+      const width = measureText(text);
       expect(width).toBeGreaterThan(0);
     });
   });

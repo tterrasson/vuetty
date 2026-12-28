@@ -1,40 +1,42 @@
 // src/utils/markdownRenderer.js
 import { h } from 'vue';
 import { highlight } from 'cli-highlight';
-import { wrapText, getTerminalWidth } from '@utils/renderUtils.js';
-import { getCacheConfig } from '@core/cacheConfig.js';
+import { wrapText, measureText, getSpaces } from '@utils/renderUtils.js';
+import { renderTableRule, formatTableCell } from '@utils/tableUtils.js';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
+import { getCacheConfig } from '@infra/cacheConfig.js';
 
 // Reusable empty style object to avoid allocations
 const EMPTY_STYLE = Object.freeze({});
+
+// Text of the segment standing for a hard line break
+const LINE_BREAK = '\n';
 
 function getStyleCacheSize() {
   return getCacheConfig().components.markdown.styles;
 }
 
 // Cache for commonly used style combinations
-const styleCache = new Map();
+const styleCache = new LRUCache(getStyleCacheSize);
 
 function getOrCreateStyle(styleProps) {
-  // Fast path for empty style
-  if (!styleProps || Object.keys(styleProps).length === 0) {
-    return EMPTY_STYLE;
-  }
+  if (!styleProps) return EMPTY_STYLE;
+  const keys = Object.keys(styleProps);
+  if (keys.length === 0) return EMPTY_STYLE;
 
   // Create cache key from sorted properties
-  const keys = Object.keys(styleProps).sort();
-  const cacheKey = keys.map(k => `${k}:${styleProps[k]}`).join('|');
+  keys.sort();
+  let cacheKey = `${keys[0]}:${styleProps[keys[0]]}`;
+  for (let i = 1; i < keys.length; i++) {
+    cacheKey += `|${keys[i]}:${styleProps[keys[i]]}`;
+  }
 
   let cached = styleCache.get(cacheKey);
   if (cached) return cached;
 
   // Create frozen style object
   cached = Object.freeze({ ...styleProps });
-
-  // LRU eviction
-  if (styleCache.size >= getStyleCacheSize()) {
-    const firstKey = styleCache.keys().next().value;
-    styleCache.delete(firstKey);
-  }
 
   styleCache.set(cacheKey, cached);
   return cached;
@@ -57,6 +59,8 @@ export function getRendererCacheStats() {
   };
 }
 
+cacheRegistry.register({ name: 'markdownStyles', clear: clearRendererCaches, stats: getRendererCacheStats });
+
 /**
  * Flatten inline tokens to plain string (no styling)
  * Used for simple paragraphs to reduce vnode allocations
@@ -64,135 +68,45 @@ export function getRendererCacheStats() {
 export function flattenInlineTokensToString(tokens) {
   if (!tokens || !Array.isArray(tokens)) return '';
 
-  const parts = [];
+  let result = '';
   for (const token of tokens) {
     switch (token.type) {
       case 'text':
-        if (token.text) parts.push(token.text);
+        if (token.text) result += token.text;
         break;
       case 'strong':
-        // Flatten nested tokens
-        parts.push(token.tokens
-          ? flattenInlineTokensToString(token.tokens)
-          : (token.text || ''));
-        break;
       case 'em':
-        parts.push(token.tokens
-          ? flattenInlineTokensToString(token.tokens)
-          : (token.text || ''));
+        result += token.tokens ? flattenInlineTokensToString(token.tokens) : (token.text || '');
         break;
       case 'codespan':
-        parts.push(` ${token.text} `);
+        result += ` ${token.text} `;
         break;
       case 'link':
-        parts.push(`${token.text} (${token.href})`);
+        result += `${token.text} (${token.href})`;
         break;
       case 'del':
-        parts.push(`~~${token.text}~~`);
+        result += `~~${token.text}~~`;
         break;
       case 'br':
-        parts.push('\n');
+        result += LINE_BREAK;
         break;
       default:
-        if (token.raw) parts.push(token.raw);
-        break;
+        if (token.raw) result += token.raw;
     }
   }
-  return parts.join('');
+  return result;
 }
 
 /**
- * Render inline markdown tokens (text, strong, em, code, links)
+ * Render inline markdown tokens (text, strong, em, code, links), without wrapping
  * Returns array of Vue vnodes
  */
 export function renderInlineTokens(tokens, components, props) {
-  if (!tokens || !Array.isArray(tokens)) {
-    return [];
-  }
+  const baseStyle = props.bg ? getOrCreateStyle({ bg: props.bg }) : EMPTY_STYLE;
 
-  const { TextBox } = components;
-  const elements = [];
-
-  for (const token of tokens) {
-    switch (token.type) {
-      case 'text':
-        if (token.text) {
-          elements.push(h(TextBox, { bg: props.bg }, { default: () => token.text }));
-        }
-        break;
-
-      case 'strong':
-        elements.push(
-          h(TextBox, {
-            bold: true,
-            color: props.strongColor,
-            bg: props.bg
-          }, {
-            default: () => token.tokens
-              ? renderInlineTokens(token.tokens, components, props)
-              : token.text
-          })
-        );
-        break;
-
-      case 'em':
-        elements.push(
-          h(TextBox, {
-            italic: true,
-            color: props.emphasisColor,
-            bg: props.bg
-          }, {
-            default: () => token.tokens
-              ? renderInlineTokens(token.tokens, components, props)
-              : token.text
-          })
-        );
-        break;
-
-      case 'codespan':
-        elements.push(
-          h(TextBox, {
-            color: props.codeColor,
-            bg: props.codeBg
-          }, {
-            default: () => ` ${token.text} `
-          })
-        );
-        break;
-
-      case 'link':
-        elements.push(
-          h(TextBox, {
-            color: props.linkColor,
-            underline: true,
-            bg: props.bg
-          }, {
-            default: () => `${token.text} (${token.href})`
-          })
-        );
-        break;
-
-      case 'del':
-        elements.push(
-          h(TextBox, { dim: true, bg: props.bg }, {
-            default: () => `~~${token.text}~~`
-          })
-        );
-        break;
-
-      case 'br':
-        elements.push(h(components.Newline));
-        break;
-
-      default:
-        if (token.raw) {
-          elements.push(h(TextBox, { bg: props.bg }, { default: () => token.raw }));
-        }
-        break;
-    }
-  }
-
-  return elements;
+  return buildStyledSegments(tokens, props, baseStyle).map(({ text, style }) => (
+    text === LINE_BREAK ? h(components.Newline) : h(components.TextBox, style, { default: () => text })
+  ));
 }
 
 /**
@@ -208,7 +122,8 @@ export function renderParagraphWithStyles(token, components, props, availableWid
     ];
   }
 
-  const segments = buildStyledSegments(token.tokens, props);
+  const baseStyle = props.bg ? getOrCreateStyle({ bg: props.bg }) : EMPTY_STYLE;
+  const segments = buildStyledSegments(token.tokens, props, baseStyle);
   const wrappedLines = wrapStyledSegments(segments, availableWidth);
 
   const elements = [];
@@ -236,13 +151,27 @@ export function renderParagraphWithStyles(token, components, props, availableWid
  * Build styled text segments from tokens
  * Uses cached style objects to reduce memory allocations
  */
-function buildStyledSegments(tokens, props, inheritedStyle = null) {
+function buildStyledSegments(tokens, props = {}, baseStyle = EMPTY_STYLE) {
   const segments = [];
 
   if (!tokens || !Array.isArray(tokens)) return segments;
 
-  // Use cached empty style if no inherited style
-  const baseStyle = inheritedStyle || EMPTY_STYLE;
+  const extendStyle = (style) => {
+    const merged = { ...baseStyle };
+    for (const key in style) {
+      if (style[key] !== undefined) merged[key] = style[key];
+    }
+    return getOrCreateStyle(merged);
+  };
+
+  // Nested tokens inherit the style; some tokens only have a text
+  const addNested = (token, style) => {
+    if (token.tokens) {
+      segments.push(...buildStyledSegments(token.tokens, props, style));
+    } else if (token.text) {
+      segments.push({ text: token.text, style });
+    }
+  };
 
   for (const token of tokens) {
     switch (token.type) {
@@ -253,48 +182,36 @@ function buildStyledSegments(tokens, props, inheritedStyle = null) {
         break;
 
       case 'strong':
-        if (token.tokens) {
-          const style = getOrCreateStyle({ ...baseStyle, bold: true, color: props.strongColor });
-          segments.push(...buildStyledSegments(token.tokens, props, style));
-        } else if (token.text) {
-          segments.push({
-            text: token.text,
-            style: getOrCreateStyle({ ...baseStyle, bold: true, color: props.strongColor })
-          });
-        }
+        addNested(token, extendStyle({ bold: true, color: props.strongColor }));
         break;
 
       case 'em':
-        if (token.tokens) {
-          const style = getOrCreateStyle({ ...baseStyle, italic: true, color: props.emphasisColor });
-          segments.push(...buildStyledSegments(token.tokens, props, style));
-        } else if (token.text) {
-          segments.push({
-            text: token.text,
-            style: getOrCreateStyle({ ...baseStyle, italic: true, color: props.emphasisColor })
-          });
-        }
+        addNested(token, extendStyle({ italic: true, color: props.emphasisColor }));
         break;
 
       case 'codespan':
         segments.push({
           text: ` ${token.text} `,
-          style: getOrCreateStyle({ ...baseStyle, color: props.codeColor, bg: props.codeBg })
+          style: extendStyle({ color: props.codeColor, bg: props.codeBg })
         });
         break;
 
       case 'link':
         segments.push({
           text: `${token.text} (${token.href})`,
-          style: getOrCreateStyle({ ...baseStyle, color: props.linkColor, underline: true })
+          style: extendStyle({ color: props.linkColor, underline: true })
         });
         break;
 
       case 'del':
         segments.push({
           text: `~~${token.text}~~`,
-          style: getOrCreateStyle({ ...baseStyle, dim: true })
+          style: extendStyle({ dim: true })
         });
+        break;
+
+      case 'br':
+        segments.push({ text: LINE_BREAK, style: baseStyle });
         break;
 
       default:
@@ -312,16 +229,34 @@ function buildStyledSegments(tokens, props, inheritedStyle = null) {
  * Returns array of lines, each line is array of segments
  */
 function wrapStyledSegments(segments, maxWidth) {
+  if (!maxWidth || maxWidth <= 0) {
+    const lines = [[]];
+    for (const segment of segments) {
+      if (segment.text === LINE_BREAK) {
+        lines.push([]);
+      } else {
+        lines[lines.length - 1].push(segment);
+      }
+    }
+    return lines.filter(line => line.length > 0);
+  }
+
   const lines = [[]];
   let currentLineWidth = 0;
 
   for (const segment of segments) {
+    if (segment.text === LINE_BREAK) {
+      lines.push([]);
+      currentLineWidth = 0;
+      continue;
+    }
+
     const words = segment.text.split(/(\s+)/);
 
     for (const word of words) {
       if (!word) continue;
 
-      const wordWidth = getTerminalWidth(word);
+      const wordWidth = measureText(word);
 
       if (currentLineWidth + wordWidth <= maxWidth) {
         const currentLine = lines[lines.length - 1];
@@ -341,7 +276,7 @@ function wrapStyledSegments(segments, maxWidth) {
           let chunk = '';
           let chunkWidth = 0;
           for (const char of remaining) {
-            const charWidth = getTerminalWidth(char);
+            const charWidth = measureText(char);
             if (chunkWidth + charWidth <= availableSpace) {
               chunk += char;
               chunkWidth += charWidth;
@@ -356,7 +291,7 @@ function wrapStyledSegments(segments, maxWidth) {
           if (!chunk && remaining.length > 0) {
             const cp = remaining.codePointAt(0);
             chunk = String.fromCodePoint(cp);
-            chunkWidth = getTerminalWidth(chunk);
+            chunkWidth = measureText(chunk);
           }
 
           if (chunk) {
@@ -405,13 +340,13 @@ export function renderList(token, components, props, depth = 0, contentWidth = n
       ? `${(token.start || 1) + index}. `
       : '• ';
 
-    const prefixWidth = getTerminalWidth(prefix);
+    const prefixWidth = measureText(prefix);
 
     let taskCheckbox = '';
     let taskCheckboxWidth = 0;
     if (item.task) {
       taskCheckbox = item.checked ? '[✓] ' : '[ ] ';
-      taskCheckboxWidth = getTerminalWidth(taskCheckbox);
+      taskCheckboxWidth = measureText(taskCheckbox);
     }
 
     // Calculate available width for list item content
@@ -432,7 +367,7 @@ export function renderList(token, components, props, depth = 0, contentWidth = n
     if (item.tokens) {
       for (const subToken of item.tokens) {
         if (subToken.type === 'text') {
-          if (listContentWidth && subToken.text) {
+          if (listContentWidth > 0 && subToken.text) {
             const segments = buildStyledSegments(
               subToken.tokens || [{ type: 'text', text: subToken.text }],
               props
@@ -444,7 +379,7 @@ export function renderList(token, components, props, depth = 0, contentWidth = n
                 elements.push(h(Newline));
                 // Continuation indent
                 elements.push(h(TextBox, {}, {
-                  default: () => ' '.repeat(indentWidth + prefixWidth + taskCheckboxWidth)
+                  default: () => getSpaces(indentWidth + prefixWidth + taskCheckboxWidth)
                 }));
               }
               for (const seg of line) {
@@ -462,7 +397,7 @@ export function renderList(token, components, props, depth = 0, contentWidth = n
           elements.push(h(Newline));
           elements.push(...renderList(subToken, components, props, depth + 1, contentWidth));
         } else if (subToken.type === 'paragraph') {
-          if (listContentWidth) {
+          if (listContentWidth > 0) {
             // Remove trailing double newline for list paragraphs
             const paragraphElements = renderParagraphWithStyles(
               subToken,
@@ -521,7 +456,7 @@ export function renderCodeBlock(token, components, props, contentWidth = null) {
   if (codeWidth && codeWidth > 0) {
     const codeLines = code.split('\n');
     const wrappedCodeLines = codeLines.map(line => {
-      if (getTerminalWidth(line) > codeWidth) {
+      if (measureText(line) > codeWidth) {
         return wrapText(line, codeWidth);
       }
       return line;
@@ -576,7 +511,9 @@ export function renderBlockquote(token, components, props, renderTokenFn, conten
 
   // Calculate inner width for blockquote (border=true + padding=1 = 4 chars)
   const blockquoteOverhead = 4;
-  const innerWidth = contentWidth ? contentWidth - blockquoteOverhead : null;
+  const innerWidth = contentWidth && contentWidth > blockquoteOverhead
+    ? contentWidth - blockquoteOverhead
+    : null;
 
   // Render inner content with constrained width
   const content = token.tokens.map(t => {
@@ -622,12 +559,12 @@ export function renderTable(token, components, props, contentWidth = null) {
 
   // Calculate column widths
   let colWidths = headers.map((header, i) => {
-    const headerLen = getTerminalWidth(header);
-    const maxRowLen = Math.max(
-      ...rows.map(row => getTerminalWidth(row[i] || '')),
-      0
-    );
-    return Math.max(headerLen, maxRowLen) + 2; // +2 for padding
+    let maxLen = measureText(header);
+    for (let r = 0; r < rows.length; r++) {
+      const len = measureText(rows[r][i] || '');
+      if (len > maxLen) maxLen = len;
+    }
+    return maxLen + 2; // +2 for padding
   });
 
   // If we have a width constraint, try to fit the table
@@ -648,76 +585,27 @@ export function renderTable(token, components, props, contentWidth = null) {
   }
 
   const elements = [];
+  const borderProps = { color: props.tableBorderColor };
 
-  // Helper to pad and truncate text
-  const pad = (text, width) => {
-    const str = String(text || '');
-    const textWidth = getTerminalWidth(str);
-    const innerWidth = width - 2; // -2 for padding spaces
-
-    if (textWidth > innerWidth) {
-      // Truncate
-      let truncated = '';
-      let w = 0;
-      for (const char of str) {
-        const charWidth = getTerminalWidth(char);
-        if (w + charWidth > innerWidth - 1) break; // -1 for ellipsis
-        truncated += char;
-        w += charWidth;
-      }
-      return ' ' + truncated + '…' + ' '.repeat(Math.max(0, innerWidth - w - 1));
-    }
-
-    return ' ' + str + ' '.repeat(Math.max(0, innerWidth - textWidth + 1));
+  const addRule = (position) => {
+    elements.push(h(TextBox, borderProps, { default: () => renderTableRule(colWidths, position) }));
+  };
+  const addRow = (cells, cellProps) => {
+    elements.push(h(TextBox, borderProps, { default: () => '│' }));
+    cells.forEach((cell, i) => {
+      elements.push(h(TextBox, cellProps, { default: () => formatTableCell(cell, colWidths[i]) }));
+      elements.push(h(TextBox, borderProps, { default: () => '│' }));
+    });
+    elements.push(h(Newline));
   };
 
-  // Top border
-  let topBorder = '┌';
-  colWidths.forEach((width, i) => {
-    topBorder += '─'.repeat(width);
-    topBorder += i < colWidths.length - 1 ? '┬' : '┐';
-  });
-  elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => topBorder }));
+  addRule('top');
   elements.push(h(Newline));
-
-  // Header row
-  elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => '│' }));
-  headers.forEach((header, i) => {
-    elements.push(h(TextBox, { color: props.tableHeaderColor, bold: true }, {
-      default: () => pad(header, colWidths[i])
-    }));
-    elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => '│' }));
-  });
+  addRow(headers, { color: props.tableHeaderColor, bold: true });
+  addRule('middle');
   elements.push(h(Newline));
-
-  // Middle border
-  let midBorder = '├';
-  colWidths.forEach((width, i) => {
-    midBorder += '─'.repeat(width);
-    midBorder += i < colWidths.length - 1 ? '┼' : '┤';
-  });
-  elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => midBorder }));
-  elements.push(h(Newline));
-
-  // Data rows
-  rows.forEach((row) => {
-    elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => '│' }));
-
-    row.forEach((cell, colIdx) => {
-      elements.push(h(TextBox, {}, { default: () => pad(cell, colWidths[colIdx]) }));
-      elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => '│' }));
-    });
-
-    elements.push(h(Newline));
-  });
-
-  // Bottom border
-  let bottomBorder = '└';
-  colWidths.forEach((width, i) => {
-    bottomBorder += '─'.repeat(width);
-    bottomBorder += i < colWidths.length - 1 ? '┴' : '┘';
-  });
-  elements.push(h(TextBox, { color: props.tableBorderColor }, { default: () => bottomBorder }));
+  for (const row of rows) addRow(row, {});
+  addRule('bottom');
 
   return elements;
 }

@@ -1,5 +1,7 @@
 // src/utils/colorUtils.js
 import chalk from 'chalk';
+import { LRUCache } from '@infra/lruCache.js';
+import { cacheRegistry } from '@infra/cacheRegistry.js';
 
 // Pre-compiled regex for performance
 const HEX_COLOR_REGEX = /^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$/;
@@ -31,8 +33,41 @@ const NAMED_COLOR_RGB = {
 };
 
 // Cached chalk colors for performance
-const chalkColorCache = new Map();
-const MAX_COLOR_CACHE = 50;
+const chalkColorCache = new LRUCache(50);
+
+// Escape codes of RGB foregrounds, keyed by color and chalk level
+const rgbStyleCache = new LRUCache(4096);
+
+cacheRegistry.register({
+  name: 'colors',
+  clear: () => {
+    chalkColorCache.clear();
+    rgbStyleCache.clear();
+  },
+  stats: () => ({ chalkColors: chalkColorCache.size, rgbStyles: rgbStyleCache.size })
+});
+
+const EMPTY_RGB_STYLE = Object.freeze({ open: '', close: '' });
+
+/**
+ * Get the escape codes chalk puts around a text of the given color.
+ * Meant for per-character coloring, where building a chalk chain is too slow.
+ * @returns {{ open: string, close: string }} Empty strings when colors are disabled
+ */
+export function getRgbStyle(r, g, b) {
+  if (chalk.level === 0) return EMPTY_RGB_STYLE;
+  const cr = Math.max(0, Math.min(255, r | 0));
+  const cg = Math.max(0, Math.min(255, g | 0));
+  const cb = Math.max(0, Math.min(255, b | 0));
+  const key = chalk.level * 0x1000000 + (cr << 16 | cg << 8 | cb);
+  let style = rgbStyleCache.get(key);
+  if (style === null) {
+    const [open, close] = chalk.rgb(cr, cg, cb)('|').split('|');
+    style = { open, close };
+    rgbStyleCache.set(key, style);
+  }
+  return style;
+}
 
 /**
  * ANSI foreground codes for named colors
@@ -110,10 +145,6 @@ export function getChalkColor(color) {
 
   style = getChalkColorChain(color) || chalk.white;
 
-  if (chalkColorCache.size >= MAX_COLOR_CACHE) {
-    const firstKey = chalkColorCache.keys().next().value;
-    chalkColorCache.delete(firstKey);
-  }
   chalkColorCache.set(normalized, style);
   return style;
 }
@@ -200,9 +231,9 @@ export function normalizeColorForCache(color) {
     return color.toLowerCase();
   }
 
-  // RGB: remove spaces
-  if (color.startsWith('rgb(')) {
-    return color.replace(/\s+/g, '');
+  // RGB: remove spaces and normalize prefix case
+  if (/^rgb\(/i.test(color)) {
+    return color.toLowerCase().replace(/\s+/g, '');
   }
 
   // Named: return as-is
@@ -234,7 +265,7 @@ export function getAnsiFgCode(color) {
   if (!color) return null;
 
   // Named colors (fast path, module-level map)
-  if (ANSI_FG_CODES[color]) {
+  if (Object.hasOwn(ANSI_FG_CODES, color)) {
     return ANSI_FG_CODES[color];
   }
 
@@ -271,7 +302,7 @@ export function getAnsiBgCode(color) {
   if (!color) return null;
 
   // Use RGB true color for named colors (from centralized mapping)
-  if (NAMED_COLOR_RGB[color]) {
+  if (Object.hasOwn(NAMED_COLOR_RGB, color)) {
     const [r, g, b] = NAMED_COLOR_RGB[color];
     return `\x1b[48;2;${r};${g};${b}m`;
   }
@@ -317,7 +348,7 @@ export function colorToOSC11(color) {
   let r, g, b;
 
   // Named colors (use centralized mapping)
-  if (NAMED_COLOR_RGB[color]) {
+  if (Object.hasOwn(NAMED_COLOR_RGB, color)) {
     [r, g, b] = NAMED_COLOR_RGB[color];
   }
   // Hex color (#RGB or #RRGGBB)
@@ -375,7 +406,7 @@ export function parseColor(color) {
   if (!color) return null;
 
   // Named colors
-  if (NAMED_COLOR_RGB[color]) {
+  if (Object.hasOwn(NAMED_COLOR_RGB, color)) {
     const [r, g, b] = NAMED_COLOR_RGB[color];
     return { r, g, b };
   }
@@ -486,7 +517,7 @@ export function rgbToHsl(r, g, b) {
  * @param {number} ratio - 0.0 to 1.0
  * @returns {{ r: number, g: number, b: number }}
  */
-function interpolateRgbColors(color1, color2, ratio) {
+export function interpolateRgbColors(color1, color2, ratio) {
   return {
     r: Math.round(color1.r + (color2.r - color1.r) * ratio),
     g: Math.round(color1.g + (color2.g - color1.g) * ratio),
@@ -495,13 +526,13 @@ function interpolateRgbColors(color1, color2, ratio) {
 }
 
 /**
- * Interpolate between two colors in HSV space
+ * Interpolate between two colors in HSL space
  * @param {{ r: number, g: number, b: number }} color1
  * @param {{ r: number, g: number, b: number }} color2
  * @param {number} ratio - 0.0 to 1.0
  * @returns {{ r: number, g: number, b: number }}
  */
-function interpolateHsvColors(color1, color2, ratio) {
+function interpolateHslColors(color1, color2, ratio) {
   const hsl1 = rgbToHsl(color1.r, color1.g, color1.b);
   const hsl2 = rgbToHsl(color2.r, color2.g, color2.b);
 
@@ -523,7 +554,7 @@ function interpolateHsvColors(color1, color2, ratio) {
  * Interpolate between colors array
  * @param {string[]} colors - Array of color strings
  * @param {number} ratio - 0.0 to 1.0
- * @param {'rgb' | 'hsv'} [interpolation='rgb']
+ * @param {'rgb' | 'hsv'} [interpolation='rgb'] - 'hsv' goes through the hues (computed in HSL)
  * @returns {string} Hex color string
  */
 export function interpolateColor(colors, ratio, interpolation = 'rgb') {
@@ -548,7 +579,7 @@ export function interpolateColor(colors, ratio, interpolation = 'rgb') {
   if (!color1 || !color2) return '#FFFFFF';
 
   const result = interpolation === 'hsv'
-    ? interpolateHsvColors(color1, color2, localRatio)
+    ? interpolateHslColors(color1, color2, localRatio)
     : interpolateRgbColors(color1, color2, localRatio);
 
   return rgbToHex(result.r, result.g, result.b);
