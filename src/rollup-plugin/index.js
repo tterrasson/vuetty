@@ -21,10 +21,10 @@ export function vuettyPlugin(options = {}) {
   };
 
   // Allow user to override feature flags
-  const featureFlags = {
+  const featureFlagEntries = Object.entries({
     ...defaultFeatureFlags,
     ...(options.featureFlags || {})
-  };
+  });
 
   return {
     name: 'vuetty',
@@ -38,10 +38,9 @@ export function vuettyPlugin(options = {}) {
       let hasReplacement = false;
 
       // Replace each feature flag
-      for (const [key, value] of Object.entries(featureFlags)) {
-        const regex = new RegExp(key, 'g');
-        if (regex.test(modifiedCode)) {
-          modifiedCode = modifiedCode.replace(regex, value);
+      for (const [key, value] of featureFlagEntries) {
+        if (modifiedCode.includes(key)) {
+          modifiedCode = modifiedCode.replaceAll(key, () => value);
           hasReplacement = true;
         }
       }
@@ -57,9 +56,11 @@ export function vuettyPlugin(options = {}) {
       const { code, errors } = compileSFC(source, id, options);
 
       if (errors.length > 0) {
-        const errorMsg = errors.map(e =>
-          `${e.message}${e.location ? ` at ${e.location.file}:${e.location.line}:${e.location.column}` : ''}`
-        ).join('\n');
+        const errorMsg = errors.map(({ message, location }) => {
+          if (!location) return message;
+          const position = location.line === undefined ? '' : `:${location.line}:${location.column}`;
+          return `${message} at ${location.file}${position}`;
+        }).join('\n');
         this.error(`Vuetty SFC compilation failed:\n${errorMsg}`);
       }
 

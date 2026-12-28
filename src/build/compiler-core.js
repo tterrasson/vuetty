@@ -24,7 +24,7 @@ export function compileSFC(source, filepath, options = {}) {
         code: '',
         errors: parseErrors.map(e => ({
           message: `SFC Parse Error: ${e.message}`,
-          location: e.loc ? {
+          location: e.loc?.start ? {
             file: filepath,
             line: e.loc.start.line,
             column: e.loc.start.column,
@@ -73,11 +73,13 @@ export function compileSFC(source, filepath, options = {}) {
           code: '',
           errors: [{
             message: `Script/Template Compilation Error: ${error.message}`,
-            location: error.loc ? {
+            // Script syntax errors are only located within their block: the
+            // message shows where they are in the file
+            location: error.loc?.start ? {
               file: filepath,
               line: error.loc.start.line,
               column: error.loc.start.column,
-            } : undefined,
+            } : { file: filepath },
           }],
         };
       }
